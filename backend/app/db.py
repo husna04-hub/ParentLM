@@ -7,7 +7,7 @@ import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Sequence
 from uuid import UUID
 
 from .schemas.documents import (
@@ -360,22 +360,265 @@ class DocumentDatabase:
         return _row_to_document(row)
 
     def recover_interrupted_documents(self) -> int:
-        """Mark documents left in pending/processing state after a crash as failed."""
+        """Mark documents left in pending/processing state after a crash as failed and clear partial chunks."""
         now = utc_now_iso()
         with self._connect() as conn:
+            interrupted_rows = conn.execute(
+                "SELECT id FROM documents WHERE status IN ('pending', 'processing')"
+            ).fetchall()
+            interrupted_ids = [str(row["id"]) for row in interrupted_rows]
+            if not interrupted_ids:
+                return 0
+
+            placeholders = ",".join("?" for _ in interrupted_ids)
+            conn.execute(
+                f"DELETE FROM child_chunks WHERE document_id IN ({placeholders})",
+                interrupted_ids,
+            )
+            conn.execute(
+                f"DELETE FROM parent_chunks WHERE document_id IN ({placeholders})",
+                interrupted_ids,
+            )
+            cursor = conn.execute(
+                f"""
+                UPDATE documents
+                SET status = 'failed',
+                    stage = 'failed',
+                    parent_chunk_count = 0,
+                    child_chunk_count = 0,
+                    error_code = 'interrupted',
+                    error_message = 'Processing was interrupted before completion. Please re-index this document.',
+                    updated_at = ?
+                WHERE id IN ({placeholders})
+                """,
+                [now, *interrupted_ids],
+            )
+            return int(cursor.rowcount)
+
+    def replace_document_chunks(
+        self,
+        document_id: str,
+        parent_chunks: Sequence[object],
+        child_chunks: Sequence[object],
+    ) -> None:
+        """Atomically replace all parent and child chunks for a document in one transaction."""
+        doc_id = validate_document_id(document_id)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM child_chunks WHERE document_id = ?", (doc_id,))
+            conn.execute("DELETE FROM parent_chunks WHERE document_id = ?", (doc_id,))
+
+            conn.executemany(
+                """
+                INSERT INTO parent_chunks (
+                    id, document_id, document_name, page_number, parent_index,
+                    token_count, char_count, content, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        p.id,
+                        doc_id,
+                        p.document_name,
+                        p.page_number,
+                        p.parent_index,
+                        p.token_count,
+                        p.char_count,
+                        p.content,
+                        now,
+                    )
+                    for p in parent_chunks
+                ],
+            )
+
+            conn.executemany(
+                """
+                INSERT INTO child_chunks (
+                    id, document_id, parent_chunk_id, document_name, page_number,
+                    child_index, token_count, char_start, char_end, char_count,
+                    text_preview, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        c.id,
+                        doc_id,
+                        c.parent_chunk_id,
+                        c.document_name,
+                        c.page_number,
+                        c.child_index,
+                        c.token_count,
+                        c.char_start,
+                        c.char_end,
+                        c.char_count,
+                        c.text_preview,
+                        now,
+                    )
+                    for c in child_chunks
+                ],
+            )
+
+    def commit_processed_chunks(
+        self,
+        document_id: str,
+        *,
+        parent_chunks: Sequence[object],
+        child_chunks: Sequence[object],
+        page_count: int,
+        embedding_model: Optional[str] = None,
+        child_chunk_tokens: Optional[int] = None,
+        child_chunk_overlap_tokens: Optional[int] = None,
+        parent_chunk_tokens: Optional[int] = None,
+        status: DocumentStatus = "pending",
+        stage: ProcessingStage = "embedding",
+    ) -> Optional[DocumentRecord]:
+        """Atomically replace chunks and update document metadata/status in one transaction."""
+        doc_id = validate_document_id(document_id)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM child_chunks WHERE document_id = ?", (doc_id,))
+            conn.execute("DELETE FROM parent_chunks WHERE document_id = ?", (doc_id,))
+
+            conn.executemany(
+                """
+                INSERT INTO parent_chunks (
+                    id, document_id, document_name, page_number, parent_index,
+                    token_count, char_count, content, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        p.id,
+                        doc_id,
+                        p.document_name,
+                        p.page_number,
+                        p.parent_index,
+                        p.token_count,
+                        p.char_count,
+                        p.content,
+                        now,
+                    )
+                    for p in parent_chunks
+                ],
+            )
+
+            conn.executemany(
+                """
+                INSERT INTO child_chunks (
+                    id, document_id, parent_chunk_id, document_name, page_number,
+                    child_index, token_count, char_start, char_end, char_count,
+                    text_preview, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        c.id,
+                        doc_id,
+                        c.parent_chunk_id,
+                        c.document_name,
+                        c.page_number,
+                        c.child_index,
+                        c.token_count,
+                        c.char_start,
+                        c.char_end,
+                        c.char_count,
+                        c.text_preview,
+                        now,
+                    )
+                    for c in child_chunks
+                ],
+            )
+
+            cursor = conn.execute(
+                """
+                UPDATE documents
+                SET status = ?,
+                    stage = ?,
+                    page_count = ?,
+                    parent_chunk_count = ?,
+                    child_chunk_count = ?,
+                    embedding_model = ?,
+                    child_chunk_tokens = ?,
+                    child_chunk_overlap_tokens = ?,
+                    parent_chunk_tokens = ?,
+                    error_code = NULL,
+                    error_message = NULL,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    status,
+                    stage,
+                    page_count,
+                    len(parent_chunks),
+                    len(child_chunks),
+                    embedding_model,
+                    child_chunk_tokens,
+                    child_chunk_overlap_tokens,
+                    parent_chunk_tokens,
+                    now,
+                    doc_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise ValueError(f"Document '{doc_id}' was deleted during processing.")
+            row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        return _row_to_document(row)
+
+    def fail_document_processing(
+        self,
+        document_id: str,
+        *,
+        error_code: str,
+        error_message: str,
+    ) -> Optional[DocumentRecord]:
+        """Atomically clear partial chunks and mark a document as failed."""
+        doc_id = validate_document_id(document_id)
+        now = utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM child_chunks WHERE document_id = ?", (doc_id,))
+            conn.execute("DELETE FROM parent_chunks WHERE document_id = ?", (doc_id,))
             cursor = conn.execute(
                 """
                 UPDATE documents
                 SET status = 'failed',
                     stage = 'failed',
-                    error_code = 'interrupted',
-                    error_message = 'Processing was interrupted before completion. Please re-index this document.',
+                    parent_chunk_count = 0,
+                    child_chunk_count = 0,
+                    error_code = ?,
+                    error_message = ?,
                     updated_at = ?
-                WHERE status IN ('pending', 'processing')
+                WHERE id = ?
                 """,
-                (now,),
+                (error_code, error_message, now, doc_id),
             )
-            return int(cursor.rowcount)
+            if cursor.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM documents WHERE id = ?", (doc_id,)).fetchone()
+        return _row_to_document(row)
+
+    def delete_document_chunks(self, document_id: str) -> None:
+        """Remove all parent and child chunks for a document (keeps the document row)."""
+        doc_id = validate_document_id(document_id)
+        with self._connect() as conn:
+            conn.execute("DELETE FROM child_chunks WHERE document_id = ?", (doc_id,))
+            conn.execute("DELETE FROM parent_chunks WHERE document_id = ?", (doc_id,))
+
+    def get_parent_chunk(self, parent_chunk_id: str) -> Optional[ParentChunkRecord]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM parent_chunks WHERE id = ?",
+                (str(parent_chunk_id),),
+            ).fetchone()
+        return _row_to_parent_chunk(row) if row is not None else None
+
+    def get_child_chunk(self, child_chunk_id: str) -> Optional[ChildChunkRecord]:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM child_chunks WHERE id = ?",
+                (str(child_chunk_id),),
+            ).fetchone()
+        return _row_to_child_chunk(row) if row is not None else None
 
     def delete_document(
         self,

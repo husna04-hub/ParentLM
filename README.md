@@ -165,3 +165,11 @@ All tests mock Gemini API responses using `httpx.MockTransport`, so **no API key
 - Scanned/image-only PDFs are still not OCR-processed; text extraction relies on embedded PDF text via PDF.js.
 - Frontend relies on external CDNs (Tailwind CSS, Marked.js, DOMPurify, FontAwesome, PDF.js). Offline use or strict CDN blocking disables PDF rendering or styling (though Markdown rendering safely falls back to plain text without DOMPurify).
 - No user authentication or database persistence is included in Phase 0 (out of scope until later approved phases).
+
+## Phase 1 Progress
+
+### Milestone 3 — Extraction & Parent-Child Chunking
+
+- **Document extraction** (`backend/app/services/pdf_extractor.py`): Page-aware extraction for PDF (`pypdf`), TXT, Markdown (preserving indentation, headings, and formulas), and CSV (column-mapped rows preserving row/column relationships). Handles UTF-8 / UTF-8 BOM, Unicode including Indian languages, empty-page detection, scanned/image-only PDF rejection, corrupted/encrypted PDF handling, and structured extraction status/metadata.
+- **Option A parent-child chunking** (`backend/app/services/chunking_service.py`): Page-scoped parent chunks (max `1000` tokens) and overlapping child chunks (target `400` tokens, overlap `80` tokens, strictly `<= 512` tokens including `[CLS]`/`[SEP]` special tokens) using the exact locally cached embedding model tokenizer (`BAAI/bge-small-en-v1.5`) with validation of sizes, offsets, page alignment, and parent-child references.
+- **Processing pipeline & SQLite integration** (`backend/app/services/document_processor.py`, `backend/app/db.py`): Processes securely stored files, fails cleanly if the configured local tokenizer is unavailable (no silent word/character approximation), and atomically commits or rolls back parent/child chunks together with document status and counts inside one SQLite transaction. Embeddings and ChromaDB indexing are deferred to Milestone 4.
