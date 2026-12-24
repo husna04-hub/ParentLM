@@ -13,8 +13,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .config import PROJECT_ROOT, Settings, get_settings
-from .routes import chat, health
+from .db import DocumentDatabase
+from .routes import chat, documents, health
 from .schemas.chat import ErrorResponse
+from .services.chroma_service import ChromaVectorStore
+from .services.chunking_service import TokenCounter
+from .services.embedding_service import EmbeddingProvider
+from .services.storage_service import LocalFileStorage
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +70,11 @@ def create_app(
     gemini_transport: Optional[httpx.AsyncBaseTransport] = None,
     gemini_sleep_fn: Optional[Callable[[float], Awaitable[None]]] = None,
     index_path: Optional[Path] = None,
+    document_db: Optional[DocumentDatabase] = None,
+    file_storage: Optional[LocalFileStorage] = None,
+    vector_store: Optional[ChromaVectorStore] = None,
+    embedder: Optional[EmbeddingProvider] = None,
+    token_counter: Optional[TokenCounter] = None,
 ) -> FastAPI:
     """Create and configure a ParentLM FastAPI application instance."""
     resolved_settings = settings or get_settings()
@@ -83,12 +93,17 @@ def create_app(
 
     app.state.gemini_transport = gemini_transport
     app.state.gemini_sleep_fn = gemini_sleep_fn
+    app.state.document_db = document_db
+    app.state.file_storage = file_storage
+    app.state.vector_store = vector_store
+    app.state.embedder = embedder
+    app.state.token_counter = token_counter
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=resolved_settings.cors_origins,
         allow_credentials=False,
-        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type"],
     )
 
@@ -124,6 +139,7 @@ def create_app(
         return JSONResponse(status_code=500, content=payload.model_dump())
 
     app.include_router(health.router)
+    app.include_router(documents.router)
     app.include_router(chat.router)
 
     resolved_index = index_path or (PROJECT_ROOT / "index.html")

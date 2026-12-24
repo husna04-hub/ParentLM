@@ -341,6 +341,7 @@
                 } else {
                     setStatusIndicator('bg-amber-500', 'API Key Missing', 'Backend is running, but GEMINI_API_KEY is not set in .env.');
                 }
+                loadPersistedDocuments();
             } catch (error) {
                 state.backendReachable = false;
                 state.geminiConfigured = false;
@@ -414,6 +415,60 @@
             element.replaceChildren(iconWrap, body);
         }
 
+        async function loadPersistedDocuments() {
+            try {
+                const response = await fetch(`${API_BASE_URL}/api/documents`, { method: 'GET' });
+                if (!response.ok) return;
+                const data = await response.json();
+                const remoteDocs = Array.isArray(data.documents) ? data.documents : [];
+                if (!remoteDocs.length && !state.documents.length) return;
+
+                const localPreviewById = new Map(
+                    state.documents.map(d => [d.id, { rawFile: d.rawFile || null, textContent: d.textContent || '' }])
+                );
+
+                state.documents = remoteDocs.map(doc => {
+                    const preview = localPreviewById.get(doc.id) || { rawFile: null, textContent: '' };
+                    return {
+                        id: doc.id,
+                        name: doc.original_name,
+                        type: doc.content_type || 'application/octet-stream',
+                        fileExt: doc.file_ext || getFileExtension(doc.original_name),
+                        isPdf: (doc.file_ext || getFileExtension(doc.original_name)) === '.pdf',
+                        sizeBytes: doc.file_size_bytes || 0,
+                        status: doc.status || 'pending',
+                        stage: doc.stage || null,
+                        pageCount: doc.page_count || 0,
+                        childChunkCount: doc.child_chunk_count || 0,
+                        errorMessage: doc.error_message || null,
+                        textContent: preview.textContent,
+                        rawFile: preview.rawFile
+                    };
+                });
+
+                renderDocumentListFromState();
+            } catch (error) {
+                console.error('Failed to load documents:', error);
+            }
+        }
+
+        function renderDocumentListFromState() {
+            ui.docList.querySelectorAll('.persisted-doc-card').forEach(el => el.remove());
+            if (state.documents.length === 0) {
+                ui.emptyDocsMsg.style.display = 'block';
+            } else {
+                ui.emptyDocsMsg.style.display = 'none';
+                for (const docObj of state.documents) {
+                    const docItem = createDocCardElement(`doc_card_${docObj.id}`);
+                    docItem.classList.add('persisted-doc-card');
+                    updateDocItemUI(docObj, docItem);
+                    docItem.addEventListener('click', () => selectDocument(docObj.id));
+                    ui.docList.appendChild(docItem);
+                }
+            }
+            ui.docCount.textContent = state.documents.length;
+        }
+
         ui.fileUpload.addEventListener('change', async (e) => {
             const files = Array.from(e.target.files || []);
             if (!files.length) return;
@@ -421,8 +476,8 @@
             ui.emptyDocsMsg.style.display = 'none';
 
             for (const file of files) {
-                const id = 'doc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
-                const docItem = createDocCardElement(id);
+                const tempId = 'doc_tmp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
+                const docItem = createDocCardElement(tempId);
 
                 const validationError = validateUploadFile(file);
                 if (validationError) {
@@ -440,50 +495,81 @@
                 renderDocStatus(docItem, {
                     iconClasses: 'fa-solid fa-spinner fa-spin text-blue-500',
                     name: file.name,
-                    subtitle: 'Processing text...'
+                    subtitle: 'Uploading & indexing...'
                 });
                 ui.docList.appendChild(docItem);
 
                 try {
-                    let textContent = '';
-                    const isPdf = file.type === 'application/pdf' || getFileExtension(file.name) === '.pdf';
-                    if (isPdf) {
-                        textContent = await extractTextFromPDF(file);
-                    } else {
-                        textContent = await file.text();
+                    const formData = new FormData();
+                    formData.append('file', file);
+
+                    const response = await fetch(`${API_BASE_URL}/api/documents`, {
+                        method: 'POST',
+                        body: formData
+                    });
+                    const data = await response.json().catch(() => ({}));
+                    if (!response.ok) {
+                        throw new Error(data.detail || `Upload failed (HTTP ${response.status}).`);
                     }
 
-                    if (textContent.length > LIMITS.MAX_DOCUMENT_CHARS) {
-                        throw new Error(`Extracted text exceeds ${LIMITS.MAX_DOCUMENT_CHARS.toLocaleString()} characters.`);
+                    const remoteDoc = data.document;
+                    if (!remoteDoc || !remoteDoc.id) {
+                        throw new Error('Invalid upload response from server.');
                     }
 
-                    const totalChars = state.documents.reduce((sum, doc) => sum + doc.textContent.length, 0);
-                    if (totalChars + textContent.length > LIMITS.MAX_TOTAL_DOCUMENT_CHARS) {
-                        throw new Error(`Combined document text exceeds ${LIMITS.MAX_TOTAL_DOCUMENT_CHARS.toLocaleString()} characters.`);
+                    const isPdf = (remoteDoc.file_ext || getFileExtension(remoteDoc.original_name)) === '.pdf';
+                    let previewText = '';
+                    if (!isPdf) {
+                        try {
+                            previewText = await file.text();
+                        } catch (_) {
+                            previewText = '';
+                        }
                     }
 
                     const docObj = {
-                        id,
-                        name: file.name,
-                        type: file.type || (isPdf ? 'application/pdf' : 'text/plain'),
+                        id: remoteDoc.id,
+                        name: remoteDoc.original_name,
+                        type: remoteDoc.content_type || (isPdf ? 'application/pdf' : 'text/plain'),
+                        fileExt: remoteDoc.file_ext || getFileExtension(remoteDoc.original_name),
                         isPdf,
-                        textContent,
+                        sizeBytes: remoteDoc.file_size_bytes || file.size,
+                        status: remoteDoc.status || 'ready',
+                        stage: remoteDoc.stage || null,
+                        pageCount: remoteDoc.page_count || 0,
+                        childChunkCount: remoteDoc.child_chunk_count || 0,
+                        errorMessage: remoteDoc.error_message || null,
+                        textContent: previewText,
                         rawFile: file
                     };
-                    state.documents.push(docObj);
 
-                    updateDocItemUI(docObj, docItem);
-                    docItem.addEventListener('click', () => selectDocument(id));
+                    const existingIndex = state.documents.findIndex(d => d.id === docObj.id);
+                    if (existingIndex >= 0) {
+                        state.documents[existingIndex] = docObj;
+                        docItem.remove();
+                        const existingCard = document.getElementById(`doc_card_${docObj.id}`);
+                        if (existingCard) {
+                            updateDocItemUI(docObj, existingCard);
+                        } else {
+                            renderDocumentListFromState();
+                        }
+                    } else {
+                        state.documents.unshift(docObj);
+                        docItem.id = `doc_card_${docObj.id}`;
+                        docItem.classList.add('persisted-doc-card');
+                        updateDocItemUI(docObj, docItem);
+                        docItem.addEventListener('click', () => selectDocument(docObj.id));
+                    }
 
                     if (state.documents.length === 1) {
-                        selectDocument(id);
+                        selectDocument(docObj.id);
                     }
                 } catch (error) {
-                    console.error('Error processing file:', error);
+                    console.error('Error uploading file:', error);
                     renderDocStatus(docItem, {
                         iconClasses: 'fa-solid fa-circle-exclamation text-red-500',
                         name: file.name,
-                        subtitle: error?.message || 'Failed to read',
+                        subtitle: error?.message || 'Failed to upload',
                         nameClass: 'text-red-600',
                         subClass: 'text-red-400'
                     });
@@ -517,20 +603,38 @@
         }
 
         function updateDocItemUI(doc, element) {
-            const iconClass = doc.isPdf
-                ? 'fa-regular fa-file-pdf text-red-500'
-                : (doc.type === 'text/csv' || getFileExtension(doc.name) === '.csv')
-                    ? 'fa-regular fa-file-csv text-green-500'
-                    : 'fa-regular fa-file-lines text-blue-500';
+            const iconClass = doc.status === 'failed'
+                ? 'fa-solid fa-circle-exclamation text-red-500'
+                : doc.status === 'processing' || doc.status === 'pending'
+                    ? 'fa-solid fa-spinner fa-spin text-blue-500'
+                    : doc.isPdf
+                        ? 'fa-regular fa-file-pdf text-red-500'
+                        : (doc.type === 'text/csv' || getFileExtension(doc.name) === '.csv')
+                            ? 'fa-regular fa-file-csv text-green-500'
+                            : 'fa-regular fa-file-lines text-blue-500';
 
-            const labelType = (doc.type.split('/')[1] || getFileExtension(doc.name).replace('.', '') || 'TXT').toUpperCase();
-            const sizeKb = (doc.rawFile.size / 1024).toFixed(1);
+            const sizeBytes = doc.sizeBytes || (doc.rawFile ? doc.rawFile.size : 0);
+            const sizeKb = (sizeBytes / 1024).toFixed(1);
+            let statusLabel = 'Ready';
+            let subClass = 'text-[10px] text-green-600 uppercase';
+            if (doc.status === 'failed') {
+                statusLabel = doc.errorMessage || 'Indexing failed';
+                subClass = 'text-[10px] text-red-500';
+            } else if (doc.status === 'processing' || doc.status === 'pending') {
+                statusLabel = doc.stage ? `Processing (${doc.stage})` : 'Processing';
+                subClass = 'text-[10px] text-blue-500 uppercase';
+            } else if (doc.pageCount > 0) {
+                statusLabel = `Ready • ${doc.pageCount}p • ${sizeKb} KB`;
+            } else {
+                statusLabel = `Ready • ${sizeKb} KB`;
+            }
 
             renderDocStatus(element, {
                 iconClasses: iconClass,
                 name: doc.name,
-                subtitle: `${labelType} • ${sizeKb} KB`,
-                subClass: 'text-[10px] text-gray-400 uppercase'
+                subtitle: statusLabel,
+                nameClass: doc.status === 'failed' ? 'text-red-600' : 'text-gray-800',
+                subClass
             });
 
             const deleteBtn = document.createElement('button');
@@ -552,7 +656,7 @@
                 el.classList.remove('bg-blue-50', 'border-blue-300');
                 el.classList.add('bg-white', 'border-gray-200');
             });
-            const activeEl = document.getElementById(id);
+            const activeEl = document.getElementById(`doc_card_${id}`) || document.getElementById(id);
             if (activeEl) {
                 activeEl.classList.remove('bg-white', 'border-gray-200');
                 activeEl.classList.add('bg-blue-50', 'border-blue-300');
@@ -565,19 +669,34 @@
                 ui.viewerEmptyState.style.display = 'none';
                 ui.viewerTitle.textContent = doc.name;
 
-                if (doc.isPdf) {
+                if (doc.isPdf && doc.rawFile) {
                     const pdfContainer = document.createElement('div');
                     pdfContainer.id = 'pdf-render-container';
                     pdfContainer.className = 'w-full h-full overflow-y-auto bg-gray-300 p-6 flex flex-col items-center gap-6';
                     ui.viewerContainer.replaceChildren(pdfContainer);
                     renderPDFAsCanvases(doc.rawFile, pdfContainer);
-                } else {
+                } else if (doc.textContent) {
                     const wrapper = document.createElement('div');
                     wrapper.className = 'w-full h-full p-6 overflow-y-auto bg-white';
                     const pre = document.createElement('pre');
                     pre.className = 'text-sm text-gray-700 whitespace-pre-wrap font-sans max-w-4xl mx-auto';
                     pre.textContent = doc.textContent;
                     wrapper.appendChild(pre);
+                    ui.viewerContainer.replaceChildren(wrapper);
+                } else {
+                    const wrapper = document.createElement('div');
+                    wrapper.className = 'w-full h-full p-6 flex flex-col items-center justify-center text-center text-gray-500 bg-white';
+                    const icon = document.createElement('i');
+                    icon.className = 'fa-solid fa-file-circle-check text-3xl text-blue-500 mb-3';
+                    const title = document.createElement('div');
+                    title.className = 'text-sm font-medium text-gray-700';
+                    title.textContent = doc.name;
+                    const info = document.createElement('div');
+                    info.className = 'text-xs text-gray-400 mt-1';
+                    info.textContent = doc.status === 'ready'
+                        ? `Indexed on backend (${doc.pageCount || 1} page(s), ${doc.childChunkCount || 0} searchable chunks).`
+                        : `Status: ${doc.status}`;
+                    wrapper.append(icon, title, info);
                     ui.viewerContainer.replaceChildren(wrapper);
                 }
             }
@@ -631,7 +750,21 @@
             }
         }
 
-        function deleteDocument(id, element) {
+        async function deleteDocument(id, element) {
+            try {
+                const response = await fetch(`${API_BASE_URL}/api/documents/${encodeURIComponent(id)}`, {
+                    method: 'DELETE'
+                });
+                if (!response.ok && response.status !== 404) {
+                    const errData = await response.json().catch(() => ({}));
+                    console.error('Failed to delete document:', errData.detail || response.status);
+                    return;
+                }
+            } catch (error) {
+                console.error('Error deleting document:', error);
+                return;
+            }
+
             state.documents = state.documents.filter(d => d.id !== id);
             element.remove();
             ui.docCount.textContent = state.documents.length;
@@ -766,7 +899,7 @@
             const loadingBubble = addLoadingChatMessage();
 
             try {
-                const replyText = await callBackendChatAPI(message, historySnapshot);
+                const { reply: replyText, citations } = await callBackendChatAPI(message, historySnapshot);
 
                 // Ignore stale responses if chat was cleared while waiting.
                 if (requestSessionId !== state.chatSessionId) return;
@@ -775,6 +908,7 @@
                 state.chatHistory.push({ role: 'model', text: replyText });
 
                 renderSafeMarkdownInto(loadingBubble, replyText);
+                renderCitationsInto(loadingBubble, citations);
             } catch (error) {
                 if (requestSessionId !== state.chatSessionId || error?.name === 'AbortError') {
                     return;
@@ -859,6 +993,35 @@
             ui.chatContainer.scrollTop = ui.chatContainer.scrollHeight;
         }
 
+        function renderCitationsInto(container, citations) {
+            if (!Array.isArray(citations) || citations.length === 0) return;
+
+            const wrapper = document.createElement('div');
+            wrapper.className = 'mt-3 pt-2 border-t border-gray-100';
+
+            const heading = document.createElement('div');
+            heading.className = 'text-[11px] font-semibold text-gray-500 uppercase tracking-wide mb-1.5';
+            heading.textContent = 'Sources';
+            wrapper.appendChild(heading);
+
+            const list = document.createElement('div');
+            list.className = 'flex flex-wrap gap-1.5';
+
+            for (const citation of citations) {
+                const badge = document.createElement('span');
+                badge.className = 'inline-flex items-center gap-1 text-[11px] bg-blue-50 text-blue-700 border border-blue-200 rounded-full px-2 py-0.5';
+                const icon = document.createElement('i');
+                icon.className = 'fa-regular fa-file-lines text-[10px]';
+                const docName = typeof citation.document_name === 'string' ? citation.document_name : 'Document';
+                const pageNum = Number.isInteger(citation.page_number) ? citation.page_number : '?';
+                badge.append(icon, document.createTextNode(`${docName} (p. ${pageNum})`));
+                list.appendChild(badge);
+            }
+
+            wrapper.appendChild(list);
+            container.appendChild(wrapper);
+        }
+
         // --- Backend Chat API Integration ---
         async function callBackendChatAPI(message, historySnapshot) {
             const controller = new AbortController();
@@ -869,17 +1032,17 @@
                 controller.abort();
             }, LIMITS.REQUEST_TIMEOUT_MS);
 
+            const readyDocIds = state.documents
+                .filter(doc => doc.status === 'ready' && doc.id)
+                .map(doc => doc.id);
+
             const payload = {
                 message,
                 history: historySnapshot.map(turn => ({
                     role: turn.role,
                     text: turn.text
                 })),
-                documents: state.documents.map(doc => ({
-                    name: doc.name,
-                    content: doc.textContent,
-                    content_type: doc.type
-                }))
+                document_ids: readyDocIds
             };
 
             try {
@@ -904,7 +1067,10 @@
                     throw new Error('Received an invalid response from the backend.');
                 }
 
-                return data.reply;
+                return {
+                    reply: data.reply,
+                    citations: Array.isArray(data.citations) ? data.citations : []
+                };
             } catch (error) {
                 if (timedOut) {
                     const timeoutErr = new Error('Request timed out waiting for the AI response.');

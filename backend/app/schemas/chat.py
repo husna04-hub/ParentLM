@@ -7,6 +7,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from .retrieval import CitationMetadata
+
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 
@@ -58,6 +60,10 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=20_000)
     history: list[ChatTurn] = Field(default_factory=list, max_length=200)
     documents: list[DocumentPayload] = Field(default_factory=list, max_length=100)
+    document_ids: Optional[list[str]] = Field(default=None, max_length=100)
+    owner_id: str = Field(default="local", min_length=1, max_length=64)
+    workspace_id: str = Field(default="default", min_length=1, max_length=64)
+    use_rag: Optional[bool] = None
 
     @field_validator("message")
     @classmethod
@@ -76,6 +82,9 @@ class ChatResponse(BaseModel):
     reply: str
     model: str
     attempts: int = Field(..., ge=1)
+    citations: list[CitationMetadata] = Field(default_factory=list)
+    rag_used: bool = False
+    has_sufficient_evidence: Optional[bool] = None
 
 
 class ErrorResponse(BaseModel):
