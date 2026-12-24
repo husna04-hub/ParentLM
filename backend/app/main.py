@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Awaitable, Callable, Optional
+from typing import AsyncIterator, Awaitable, Callable, Optional
 
 import httpx
 from fastapi import FastAPI, Request
@@ -19,6 +20,7 @@ from .schemas.chat import ErrorResponse
 from .services.chroma_service import ChromaVectorStore
 from .services.chunking_service import TokenCounter
 from .services.embedding_service import EmbeddingProvider
+from .services.indexing_service import recover_interrupted_indexing
 from .services.storage_service import LocalFileStorage
 
 logger = logging.getLogger(__name__)
@@ -80,12 +82,35 @@ def create_app(
     resolved_settings = settings or get_settings()
     _configure_logging(resolved_settings)
 
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Recover documents left pending/processing by an unexpected crash without creating new data dirs.
+        db = document_db
+        store = vector_store
+        if db is None and resolved_settings.database_path.exists():
+            db = DocumentDatabase(resolved_settings.database_path)
+            db.initialize()
+        if db is not None and db.db_path.exists():
+            if store is None:
+                store = ChromaVectorStore(
+                    resolved_settings.chroma_dir,
+                    collection_name=resolved_settings.chroma_collection_name,
+                )
+            try:
+                recovered = recover_interrupted_indexing(db=db, vector_store=store)
+                if recovered > 0:
+                    logger.warning("Recovered %d interrupted document(s) on startup.", recovered)
+            except Exception:
+                logger.exception("Failed to run startup recovery for interrupted documents.")
+        yield
+
     app = FastAPI(
         title=resolved_settings.app_name,
         version=resolved_settings.app_version,
         docs_url="/api/docs",
         redoc_url="/api/redoc",
         openapi_url="/api/openapi.json",
+        lifespan=lifespan,
     )
 
     if settings is not None:

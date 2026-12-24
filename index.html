@@ -751,6 +751,11 @@
         }
 
         async function deleteDocument(id, element) {
+            const targetDoc = state.documents.find(d => d.id === id);
+            const displayName = targetDoc ? targetDoc.name : 'this document';
+            if (!window.confirm(`Delete "${displayName}" and remove it from search?`)) {
+                return;
+            }
             try {
                 const response = await fetch(`${API_BASE_URL}/api/documents/${encodeURIComponent(id)}`, {
                     method: 'DELETE'

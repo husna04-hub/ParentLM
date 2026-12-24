@@ -1,57 +1,119 @@
-# ParentLM
+# ParentLM 2.0
 
-ParentLM is an AI-powered educational companion for parents that helps them understand, monitor, and improve their child's academic journey using uploaded documents (report cards, exam schedules, syllabi) and Gemini-powered Q&A.
+ParentLM 2.0 is a local-first, privacy-conscious AI educational assistant for **students and parents**. It accepts academic documents (report cards, syllabi, notes, schedules, CSV grade sheets), indexes them locally using CPU-only embeddings and persistent ChromaDB, and answers grounded questions through a secure FastAPI + Gemini backend with structured page-level citations.
 
-Phase 0 (**Security and Backend Foundation**) preserves the original three-column ParentLM interface while moving Gemini API communication to a modular FastAPI backend with strict secret handling, input validation, selective retries, and DOMPurify-sanitised Markdown rendering.
+---
 
-## Project Architecture
+## Project Overview
+
+ParentLM 2.0 preserves the clean three-column ParentLM interface (`Sources` | `Document Viewer` | `Chat`) while providing:
+
+- **Secure local document persistence** (`PDF`, `TXT`, `MD`, `CSV`) with UUID storage names, SHA-256 deduplication, and strict upload validation.
+- **Page-aware extraction & parent-child chunking** preserving exact document names, page numbers, and embedding token limits.
+- **Local CPU-only embeddings** using `BAAI/bge-small-en-v1.5` (384-dim, normalized, `local_files_only=True` — no paid embedding APIs).
+- **Persistent vector indexing** in ChromaDB with cosine distance, deterministic vector IDs, verification before marking documents `ready`, and compensating rollback on failure.
+- **Semantic retrieval & grounded RAG context construction** with similarity thresholding (`0.55`), SQLite parent context expansion, deduplication, and prompt-injection delimiter neutralization.
+- **Context-aware Gemini integration** supporting student, parent, and neutral roles, academic accuracy rules, structured citations, and selective retries for transient failures.
+- **Hardened frontend** using DOMPurify sanitization, safe DOM citation rendering, link hardening, table scrolling, and delete confirmation.
+
+---
+
+## Architecture & Data Flow
 
 ```text
 ParentLM/
-├── index.html                    # Existing three-column UI (hardened with DOMPurify & backend API calls)
-├── .env.example                  # Environment variable template (placeholder values only)
-├── .gitignore                    # Excludes .env, .venv, caches, logs, and secret files
-├── README.md                     # Setup, usage, testing, and security documentation
+├── index.html                        # Three-column UI (DOMPurify, safe citations, upload/delete)
+├── .env.example                      # Environment variable template (placeholder values only)
+├── .gitignore                        # Excludes .env, .venv, data/, DBs, caches, and secrets
+├── README.md                         # Setup, architecture, API, testing, and troubleshooting guide
 └── backend/
-    ├── requirements.txt          # Minimal Python dependencies (FastAPI, Uvicorn, Pydantic, etc.)
+    ├── requirements.txt              # FastAPI, Uvicorn, Pydantic, pypdf, ChromaDB, SentenceTransformers
     ├── app/
-    │   ├── main.py               # FastAPI app factory, CORS, security headers, frontend serving
-    │   ├── config.py             # Validated settings loader using python-dotenv & SecretStr
+    │   ├── main.py                   # App factory, startup recovery lifespan, CORS, security headers
+    │   ├── config.py                 # Validated Settings loader using python-dotenv & SecretStr
+    │   ├── db.py                     # SQLite repository (documents, parent_chunks, child_chunks)
+    │   ├── dependencies.py           # Lazy FastAPI DI providers for DB, storage, ChromaDB, embedder
     │   ├── routes/
-    │   │   ├── health.py         # GET /api/health and GET /api/health/ready
-    │   │   └── chat.py           # POST /api/chat with server-side size/input validation
+    │   │   ├── health.py             # GET /api/health, GET /api/health/ready
+    │   │   ├── documents.py          # Upload, list, get, reindex, delete document endpoints
+    │   │   └── chat.py               # POST /api/chat with RAG retrieval & citation attribution
     │   ├── schemas/
-    │   │   ├── health.py         # Pydantic response models for health endpoints
-    │   │   └── chat.py           # Pydantic request/response/error models
+    │   │   ├── health.py             # Health & readiness response models
+    │   │   ├── documents.py          # Document record, summary, upload/list/delete models
+    │   │   ├── retrieval.py          # Retrieval, parent expansion, context & citation models
+    │   │   └── chat.py               # Chat request/response/error models
     │   └── services/
-    │       └── gemini_service.py # Async Gemini REST client with x-goog-api-key & selective retries
-    └── tests/
-        ├── conftest.py           # Shared test fixtures and mocked httpx transport
-        ├── test_health.py        # Health, readiness, CORS, security header, and index tests
-        ├── test_config.py        # Config validation and secret-redaction tests
-        ├── test_chat.py          # Chat validation, size limits, and error-mapping tests
-        └── test_gemini_service.py # Retry, backoff, timeout, and malformed-response tests
+    │       ├── storage_service.py    # Secure local storage, magic-byte & PDF checks, SHA-256
+    │       ├── pdf_extractor.py      # Page-aware PDF, TXT, MD, CSV extraction & normalization
+    │       ├── chunking_service.py   # Token-aware parent (<=1000) / child (400, overlap 80) chunking
+    │       ├── document_processor.py # Extraction -> chunking -> atomic SQLite commit orchestrator
+    │       ├── embedding_service.py  # Local CPU BAAI/bge-small-en-v1.5 cached embedder
+    │       ├── chroma_service.py     # Persistent ChromaDB cosine collection & scoped search
+    │       ├── indexing_service.py   # Idempotent vector indexing, verification, rollback, recovery
+    │       ├── retrieval_service.py  # Scoped search, threshold filtering & parent expansion
+    │       ├── context_builder.py    # Deduplicated, delimited, bounded RAG context builder
+    │       └── gemini_service.py     # Async Gemini client (x-goog-api-key, roles, retries)
+    └── tests/                        # Unit, security, local-model integration, and QA tests
 ```
 
-### Request Flow
+### Document Indexing Flow
 
-1. The browser loads `index.html` and performs `GET /api/health` to check whether the backend is reachable and whether `GEMINI_API_KEY` is configured.
-2. PDF/TXT/MD/CSV files are parsed and rendered visually in the browser (PDF.js canvas rendering is preserved).
-3. Questions, conversation history, and extracted document text are sent to `POST /api/chat`.
-4. FastAPI validates payload structure and limits, attaches the `x-goog-api-key` header server-side, and calls Gemini (`gemini-2.5-flash` by default).
-5. Transient errors (`429`, `500`, `502`, `503`, `504`, timeouts, connection failures) are retried with exponential backoff and jitter up to `GEMINI_MAX_RETRIES`. Permanent errors (`400`, `401`, `403`, `404`, `422`, missing key, malformed responses) fail immediately.
-6. The frontend renders Markdown replies through `marked.parse(...)` **sanitised by DOMPurify** (falling back to plain text if DOMPurify fails to load).
+```text
+Upload (multipart)
+  → Validate extension, size, magic bytes, PDF structure & page count
+  → Compute SHA-256 (deduplicate within owner/workspace; retry failed records)
+  → Save securely under DATA_DIR/uploads/<uuid>.<ext>
+  → Extract page-aware text (PDF / TXT / MD / CSV)
+  → Chunk into page-scoped parents (<= 1000 tokens) and overlapping children (400 / 80, <= 512)
+  → Atomically persist chunks to SQLite (DATA_DIR/parentlm.db)
+  → Embed child chunks locally on CPU (BAAI/bge-small-en-v1.5, normalized)
+  → Upsert idempotently into ChromaDB (DATA_DIR/chroma)
+  → Remove stale vector IDs & verify expected vectors/metadata
+  → Mark document status='ready', stage='completed' in SQLite
+```
+
+### Grounded RAG Chat Flow
+
+```text
+POST /api/chat
+  → Validate message, history, limits, owner/workspace, optional document_ids
+  → Detect user role (student / parent / neutral)
+  → Embed query locally (BAAI/bge-small-en-v1.5)
+  → Query ChromaDB top candidate_k (12) scoped to owner/workspace (& document_ids)
+  → Filter matches >= RAG_MIN_SIMILARITY (0.55) and take top_k (6)
+  → Expand to unique verified SQLite parent chunks (blocking cross-doc/cross-page mismatches)
+  → Build bounded, prompt-injection-delimited context (<= RAG_MAX_CONTEXT_CHARS)
+  → Call Gemini REST API via x-goog-api-key header with selective retries
+  → Return reply + structured citations strictly matching passages supplied to Gemini
+```
+
+---
+
+## Technology Stack
+
+- **Backend:** FastAPI, Uvicorn, Pydantic v2, httpx, python-dotenv, python-multipart
+- **Metadata Database:** SQLite (WAL mode, foreign-key cascade deletes)
+- **Vector Database:** Persistent ChromaDB (`cosine` distance, telemetry disabled)
+- **Embeddings:** `sentence-transformers` + CPU-only PyTorch (`BAAI/bge-small-en-v1.5`, 384-dim)
+- **Document Parsing:** `pypdf` (PDF), stdlib `csv` / UTF-8 text (CSV, TXT, MD)
+- **LLM Provider:** Google Gemini REST API (`gemini-2.5-flash` by default)
+- **Frontend:** Single-file HTML (`index.html`), Tailwind CSS, Marked.js, DOMPurify, FontAwesome, PDF.js
+- **Testing:** `pytest` (mocked Gemini transport + real local embedding model and temp ChromaDB tests)
+
+---
 
 ## Prerequisites
 
-- **Windows 11** (commands below use PowerShell)
-- **Python 3.11+** (verified on Python 3.14.5)
-- **Google Gemini API key** (compatible with the Gemini API free tier, subject to Google's rate limits and quotas)
-- Modern web browser with internet access (for Tailwind, Marked.js, DOMPurify, FontAwesome, and PDF.js CDNs)
+- **Windows 10/11** (commands below use PowerShell)
+- **Python 3.11+** (verified on Python **3.14.5**)
+- **Google Gemini API key** (free-tier compatible from https://aistudio.google.com/apikey)
+- Modern web browser with internet access (for frontend CDN assets)
 
-## Windows 11 Setup
+---
 
-### 1. Open PowerShell in the project folder
+## Windows Installation
+
+### 1. Clone and enter the project directory
 
 ```powershell
 cd C:\Users\PC\Documents\Projects\ParentLM
@@ -64,144 +126,160 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 ```
 
-> If PowerShell blocks script activation, run this once for the current session:
-> ```powershell
-> Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
-> .\.venv\Scripts\Activate.ps1
-> ```
-
-### 3. Install dependencies
+If PowerShell blocks activation in your session:
 
 ```powershell
+Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
+.\.venv\Scripts\Activate.ps1
+```
+
+### 3. Install dependencies (CPU-only PyTorch recommended)
+
+Install CPU-only PyTorch first to avoid large CUDA downloads:
+
+```powershell
+python -m pip install --only-binary=:all: torch --index-url https://download.pytorch.org/whl/cpu
 python -m pip install -r backend\requirements.txt
 ```
 
-### 4. Configure environment variables
+### 4. Pre-cache the local embedding model (`BAAI/bge-small-en-v1.5`)
 
-Copy the template file and edit `.env` locally:
+ParentLM loads `BAAI/bge-small-en-v1.5` with `local_files_only=True` so documents are never sent to external embedding services. Run this once with internet access to populate your local Hugging Face cache:
+
+```powershell
+.\.venv\Scripts\python.exe -c "from sentence_transformers import SentenceTransformer; SentenceTransformer('BAAI/bge-small-en-v1.5', device='cpu')"
+```
+
+### 5. Configure environment variables
+
+Copy `.env.example` to `.env`:
 
 ```powershell
 Copy-Item .env.example .env
 ```
 
-Open `.env` and set your real Gemini API key:
+Edit `.env` and set your Gemini API key:
 
 ```env
 GEMINI_API_KEY=your_real_key_from_google_ai_studio
 ```
 
-You can obtain a free-tier key from Google AI Studio: https://aistudio.google.com/apikey
+> **Never commit `.env`** or expose real API keys in logs, screenshots, or Git commits.
 
-Optional configuration keys in `.env` (defaults shown in `.env.example`):
+---
 
-- `GEMINI_MODEL` (default: `gemini-2.5-flash`)
-- `GEMINI_TIMEOUT_SECONDS` (default: `30`)
-- `GEMINI_MAX_RETRIES` (default: `3`)
-- `GEMINI_RETRY_BASE_DELAY` / `GEMINI_RETRY_MAX_DELAY` (default: `1.0` / `16.0` seconds)
-- `MAX_DOCUMENTS`, `MAX_DOCUMENT_CHARS`, `MAX_TOTAL_DOCUMENT_CHARS`, `MAX_MESSAGE_CHARS`, `MAX_HISTORY_MESSAGES`
-- `CORS_ORIGINS` (comma-separated explicit origins; `*` wildcard is rejected)
-- `LOG_LEVEL` (default: `INFO`)
+## Environment Variables
 
-> **Never commit `.env`** or share real API keys in chat, screenshots, or Git commits.
+| Variable | Default | Description |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | *(required)* | Gemini API key (loaded via `SecretStr`, sent in `x-goog-api-key` header) |
+| `GEMINI_MODEL` | `gemini-2.5-flash` | Gemini model name |
+| `GEMINI_API_BASE_URL` | `https://generativelanguage.googleapis.com/v1beta` | Gemini API base URL |
+| `GEMINI_SYSTEM_PROMPT` | *(optional)* | Custom base system prompt (security & context rules remain enforced) |
+| `GEMINI_TIMEOUT_SECONDS` | `30` | HTTP timeout for Gemini requests |
+| `GEMINI_MAX_RETRIES` | `3` | Retry attempts for transient errors (`429`, `500`, `502`, `503`, `504`) |
+| `GEMINI_RETRY_BASE_DELAY` / `GEMINI_RETRY_MAX_DELAY` | `1.0` / `16.0` | Exponential backoff bounds (seconds) |
+| `RAG_ENABLED` | `true` | Enable/disable RAG retrieval in `/api/chat` |
+| `DATA_DIR` | `data` | Root directory for runtime uploads, SQLite DB, and ChromaDB (gitignored) |
+| `MAX_UPLOAD_FILE_BYTES` | `20971520` (20 MB) | Max uploaded file size per file |
+| `MAX_PDF_PAGES` | `300` | Max page count allowed per PDF |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Locally cached SentenceTransformers model |
+| `EMBEDDING_BATCH_SIZE` | `32` | Batch size for local CPU embedding generation |
+| `RAG_EMBEDDING_MAX_TOKENS` | `512` | Hard token limit per embedded child chunk |
+| `CHUNK_SIZE_CHILD_TOKENS` | `400` | Target child chunk size (tokens) |
+| `CHUNK_OVERLAP_CHILD_TOKENS` | `80` | Overlap between consecutive child chunks (tokens) |
+| `CHUNK_SIZE_PARENT_TOKENS` | `1000` | Maximum parent context chunk size (tokens) |
+| `CHROMA_COLLECTION_NAME` | `parentlm_chunks` | Persistent ChromaDB collection name |
+| `RAG_TOP_K` | `6` | Max relevant child chunks expanded per query |
+| `RAG_CANDIDATE_K` | `12` | Candidate pool retrieved from ChromaDB before filtering |
+| `RAG_MIN_SIMILARITY` | `0.55` | Minimum cosine similarity required to include a passage |
+| `RAG_MAX_CONTEXT_CHARS` | `12000` | Hard character budget for grounded context sent to Gemini |
+| `MAX_DOCUMENTS` / `MAX_DOCUMENT_CHARS` / `MAX_TOTAL_DOCUMENT_CHARS` | `20` / `200000` / `400000` | Request limits for legacy inline document payloads |
+| `MAX_MESSAGE_CHARS` / `MAX_HISTORY_MESSAGES` | `4000` / `40` | Chat request message and history limits |
+| `CORS_ORIGINS` | `http://127.0.0.1:5500,...` | Comma-separated explicit origins (`*` wildcard is rejected) |
+| `LOG_LEVEL` | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) |
 
-## Starting the Backend
+---
 
-With `.venv` activated, from the repository root:
+## Running ParentLM 2.0 Locally
 
-```powershell
-uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
-```
-
-Or without activating the environment:
+### 1. Start the FastAPI backend
 
 ```powershell
 .\.venv\Scripts\python.exe -m uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
 ```
 
-Useful endpoints:
+On startup, if `DATA_DIR/parentlm.db` already exists, ParentLM automatically runs recovery for any documents left in `pending` or `processing` state by an interrupted run and cleans up partial vectors.
 
-- Frontend UI (served directly by FastAPI): http://127.0.0.1:8000/
-- Health check: http://127.0.0.1:8000/api/health
-- Readiness check: http://127.0.0.1:8000/api/health/ready
-- Interactive API docs: http://127.0.0.1:8000/api/docs
+### 2. Open the frontend
 
-## Starting the Frontend
+**Option A (Recommended):** Same-origin via FastAPI — open **http://127.0.0.1:8000/** in your browser.
 
-### Option A (Recommended): Served directly by FastAPI
-
-Open http://127.0.0.1:8000/ in your browser while the backend is running. Same-origin requests require no extra server or CORS setup.
-
-### Option B: Standalone static server
-
-In a second PowerShell window from the repository root:
+**Option B (Standalone static server):**
 
 ```powershell
 python -m http.server 5500 --bind 127.0.0.1
 ```
 
-Then open http://127.0.0.1:5500/. The frontend automatically targets `http://127.0.0.1:8000` when opened from a different local port (which is allowed by the default `CORS_ORIGINS`).
+Then open **http://127.0.0.1:5500/**. The UI automatically targets `http://127.0.0.1:8000`.
+
+### Interactive API Docs
+
+- Swagger UI: http://127.0.0.1:8000/api/docs
+- OpenAPI JSON: http://127.0.0.1:8000/api/openapi.json
+
+---
+
+## API Endpoint Reference
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/health` | Service liveness, version (`2.0.0`), model, and `gemini_configured` status |
+| `GET` | `/api/health/ready` | Readiness check (`200` if API key configured, `503` otherwise) |
+| `POST` | `/api/documents` | Multipart upload (`file`, optional `owner_id`, `workspace_id`); validates, deduplicates via SHA-256, extracts, chunks, embeds, indexes, and verifies before returning `ready` |
+| `GET` | `/api/documents` | List documents scoped to `owner_id` & `workspace_id` (optional `status` filter) |
+| `GET` | `/api/documents/{document_id}` | Get metadata and indexing status for a single document (never exposes internal paths) |
+| `POST` | `/api/documents/{document_id}/reindex` | Re-process and cleanly rebuild ChromaDB vectors for an existing document |
+| `DELETE` | `/api/documents/{document_id}` | Delete ChromaDB vectors, SQLite metadata/chunks, and stored file |
+| `POST` | `/api/chat` | Grounded Q&A using retrieved RAG context (and backward-compatible inline `documents`); returns `reply`, `model`, `attempts`, `citations`, `rag_used`, `has_sufficient_evidence` |
+
+---
 
 ## Running Tests
 
-All tests mock Gemini API responses using `httpx.MockTransport`, so **no API key or paid API calls are required**:
+All automated tests mock Gemini API calls using `httpx.MockTransport` (no API key or paid calls required). Integration and evaluation tests exercise the real locally cached `BAAI/bge-small-en-v1.5` model and temporary persistent ChromaDB directories.
 
 ```powershell
 .\.venv\Scripts\python.exe -m pytest -v backend/tests
 ```
 
-## Security Notes
+---
 
-- **Server-side API keys only**: Gemini API keys are read from environment variables / `.env` using Pydantic `SecretStr` and sent via the `x-goog-api-key` HTTP header (never in query strings, browser code, API responses, or logs).
-- **Log redaction**: A logging filter redacts configured API key values as a defense-in-depth measure if an exception message ever includes them.
-- **XSS protection**: All untrusted document filenames, document contents, user messages, and error messages are inserted using DOM APIs (`textContent` / `setAttribute`) instead of raw `innerHTML`. AI Markdown responses are sanitised with **DOMPurify** with forbidden dangerous tags/attributes and safe link attributes (`target="_blank" rel="noopener noreferrer"`). If DOMPurify is unavailable, rendering fails closed to plain text.
-- **Prompt-injection framing**: Uploaded document contents are wrapped in explicit delimiters and marked as untrusted reference data in the system instruction.
-- **Strict validation**: Both the frontend and backend validate file/message/history/document limits; the backend authoritatively enforces them with Pydantic (`extra="forbid"`) and configured size caps.
-- **Explicit CORS & security headers**: Wildcard `*` CORS origins are rejected. Responses include `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
-- **No concurrent chat corruption**: The frontend blocks overlapping requests, snapshots history per request, ignores stale responses if chat is cleared mid-flight, and aborts in-flight requests cleanly on reset.
+## Security Highlights
 
-## Known Limitations (Phase 0)
+- **Server-side secret handling:** API keys stored via Pydantic `SecretStr`, sent strictly in `x-goog-api-key` header, and redacted in logs by `_SecretRedactingFilter`.
+- **Upload & path security:** Extension allowlist (`.pdf`, `.txt`, `.md`, `.csv`), PDF magic-byte & structure checks, encrypted/empty PDF rejection, streaming byte limits, sanitized display names, UUID storage filenames, and strict containment checks inside `DATA_DIR/uploads`.
+- **Identifier & scope isolation:** Canonical UUID4 `document_id` validation and regex-validated `owner_id`/`workspace_id` scoping enforced in both SQLite queries and ChromaDB `$and` filters.
+- **Prompt-injection defense:** Retrieved context and legacy documents are framed as untrusted data with neutralized delimiter markers (`<<<`/`>>>` → `‹‹‹`/`›››`).
+- **Frontend XSS defense:** Markdown rendered via Marked.js + **DOMPurify** (`ALLOW_DATA_ATTR: false`, forbidden dangerous tags/attributes, `target="_blank" rel="noopener noreferrer"`), failing closed to plain text if DOMPurify is unavailable. Citations and filenames use safe DOM APIs (`textContent` / `createTextNode`).
+- **Security headers & strict CORS:** `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and explicit CORS origins (wildcard `*` rejected).
 
-- Document storage and chat history remain in browser memory for Phase 0 (refreshing the page clears uploaded documents and chat history).
-- Scanned/image-only PDFs are still not OCR-processed; text extraction relies on embedded PDF text via PDF.js.
-- Frontend relies on external CDNs (Tailwind CSS, Marked.js, DOMPurify, FontAwesome, PDF.js). Offline use or strict CDN blocking disables PDF rendering or styling (though Markdown rendering safely falls back to plain text without DOMPurify).
-- No user authentication or database persistence is included in Phase 0 (out of scope until later approved phases).
+---
 
-## Phase 1 Progress
+## Troubleshooting
 
-### Milestone 3 — Extraction & Parent-Child Chunking
+- **`GEMINI_API_KEY` missing / HTTP 503 on `/api/chat`**: Ensure `.env` exists at the repository root with a valid `GEMINI_API_KEY` (not a placeholder), then restart the backend.
+- **Embedding model / tokenizer unavailable (HTTP 503)**: Run the one-time pre-cache command in Step 4 above so `BAAI/bge-small-en-v1.5` exists in the local Hugging Face cache.
+- **Scanned or image-only PDF rejected (HTTP 422 `no_extractable_text`)**: ParentLM extracts embedded text via `pypdf` and does not include OCR. Use a text-based PDF or export text as `.txt`/`.md`.
+- **Rate limits (`429`)**: Free-tier Gemini keys enforce rate limits; ParentLM retries transient `429` responses up to `GEMINI_MAX_RETRIES` honoring `Retry-After`.
+- **Upstream warning in `pytest`**: You may see a single `DeprecationWarning` from `chromadb/telemetry/opentelemetry/__init__.py` regarding `asyncio.iscoroutinefunction` on Python 3.14; this is an upstream dependency warning and does not affect functionality.
 
-- **Document extraction** (`backend/app/services/pdf_extractor.py`): Page-aware extraction for PDF (`pypdf`), TXT, Markdown (preserving indentation, headings, and formulas), and CSV (column-mapped rows preserving row/column relationships). Handles UTF-8 / UTF-8 BOM, Unicode including Indian languages, empty-page detection, scanned/image-only PDF rejection, corrupted/encrypted PDF handling, and structured extraction status/metadata.
-- **Option A parent-child chunking** (`backend/app/services/chunking_service.py`): Page-scoped parent chunks (max `1000` tokens) and overlapping child chunks (target `400` tokens, overlap `80` tokens, strictly `<= 512` tokens including `[CLS]`/`[SEP]` special tokens) using the exact locally cached embedding model tokenizer (`BAAI/bge-small-en-v1.5`) with validation of sizes, offsets, page alignment, and parent-child references.
-- **Processing pipeline & SQLite integration** (`backend/app/services/document_processor.py`, `backend/app/db.py`): Processes securely stored files, fails cleanly if the configured local tokenizer is unavailable (no silent word/character approximation), and atomically commits or rolls back parent/child chunks together with document status and counts inside one SQLite transaction.
+---
 
-### Milestone 4 — Local Embeddings & Persistent ChromaDB Indexing
+## Known Limitations
 
-- **Embedding service** (`backend/app/services/embedding_service.py`): Uses CPU-only `SentenceTransformer` with `local_files_only=True` and `normalize_embeddings=True` for `BAAI/bge-small-en-v1.5` (384-dim vectors, cached in-process and reused across documents). Rejects inputs exceeding `512` tokens instead of silently truncating, rejects missing local models with no fallback to random/approximate embeddings, and never sends document contents to external APIs.
-- **ChromaDB service** (`backend/app/services/chroma_service.py`): Manages a single persistent collection (`CHROMA_COLLECTION_NAME`, default `parentlm_chunks`) inside `DATA_DIR/chroma` using cosine distance (`hnsw:space: cosine`). Telemetry is disabled (`anonymized_telemetry=False`). Deterministic vector IDs prevent duplicate vectors on repeated upserts, and all metadata is validated to ChromaDB primitive types.
-- **Metadata stored per child vector**: `document_id`, `document_name`, `child_chunk_id`, `parent_chunk_id`, `page_number`, `child_index`, `owner_id`, `workspace_id`, `embedding_model`. Only child chunks are embedded; full parent context passages remain in SQLite.
-- **Indexing & recovery flow** (`backend/app/services/indexing_service.py`):
-  `SQLite document → load & validate parent/child chunks → resolve exact child text → batch embed children (EMBEDDING_BATCH_SIZE=32) → upsert to ChromaDB → remove stale vector IDs → verify vector count & metadata → mark SQLite ready/completed`.
-  Because SQLite and ChromaDB do not share a distributed transaction, failures during embedding, upsert, verification, or final SQLite update trigger compensating ChromaDB rollback and record `status="failed"` in SQLite. `recover_interrupted_indexing(...)` cleans partial vectors for interrupted documents before resetting SQLite state, and `check_index_consistency(...)` detects drift between SQLite and ChromaDB.
-- **Configuration**: `EMBEDDING_MODEL`, `EMBEDDING_BATCH_SIZE` (default `32`), `RAG_EMBEDDING_MAX_TOKENS` (`512`), `CHROMA_COLLECTION_NAME` (`parentlm_chunks`), `DATA_DIR` (`data`).
-- **Tests**: Run all unit and local cached-model/ChromaDB integration tests with:
-  ```powershell
-  .\.venv\Scripts\python.exe -m pytest -v backend/tests
-  ```
-  Semantic retrieval and RAG answer generation are deferred to Milestone 5.
-
-### Milestone 5 — Semantic Retrieval, Relevance Filtering & RAG Context Construction
-
-- **Retrieval schemas** (`backend/app/schemas/retrieval.py`): Pydantic models (`extra="forbid"`) for `CitationMetadata`, `RetrievedChildChunk`, `ExpandedParentContext`, `RetrievalResult`, `ContextBlock`, and `BuiltContext`.
-- **ChromaDB cosine search** (`backend/app/services/chroma_service.py`): Adds `query_similar_vectors(...)` with mandatory `owner_id`/`workspace_id` `$and` filtering, optional `document_ids` filtering, empty-collection safety, and `cosine_distance_to_similarity(d) = 1 - d` (clamped to `[-1, 1]` for float precision only; never inflated).
-- **Retrieval & parent expansion** (`backend/app/services/retrieval_service.py`):
-  `query → LocalEmbeddingService (cached CPU BAAI/bge-small-en-v1.5, normalized, <=512 tokens) → ChromaDB top candidate_k (12) → owner/workspace & ready-status defense-in-depth check → filter sim >= rag_min_similarity (0.55) → top_k (6) → SQLite parent lookup & dedup (blocking missing/cross-doc/cross-page parents) → deterministic ranking`.
-- **Context construction** (`backend/app/services/context_builder.py`): Builds cited, delimited `<<<SOURCE N START: ...>>>` / `<<<SOURCE N END>>>` blocks wrapped in an untrusted-data safety header, neutralizes embedded delimiter markers (`<<<`/`>>>` → `‹‹‹`/`›››`), deduplicates identical parent passages, enforces `RAG_MAX_CONTEXT_CHARS` (`12000`) strictly with word-safe truncation, and returns explicit empty state (`has_sufficient_evidence=False`) when no relevant passage meets threshold.
-- **Evaluation & threshold calibration** (`backend/tests/test_retrieval_eval.py`): Evaluated 10 deterministic queries (6 relevant math/science/schedule + 4 irrelevant including a school-bus near-domain query) with cached `BAAI/bge-small-en-v1.5`:
-  - Relevant similarity range: `0.7073–0.8736` (`6/6` exact doc+page hits)
-  - Irrelevant similarity range: `0.3804–0.4948` (`4/4` rejected below `0.55`)
-  - Retained `RAG_MIN_SIMILARITY=0.55` (sits cleanly inside the `[0.4948, 0.7073]` gap; re-evaluate on larger real-world PDFs later).
-- **Tests**: Run all unit, integration, and retrieval evaluation tests with:
-  ```powershell
-  .\.venv\Scripts\python.exe -m pytest -v backend/tests
-  ```
-  Chat API integration (`/api/chat`) and frontend changes are deferred to subsequent milestones.
+- **No OCR:** Scanned/image-only PDFs without embedded text cannot be indexed.
+- **No user authentication:** `owner_id` and `workspace_id` provide scoped isolation at the API and storage layer, ready for future auth integration, without built-in login/password accounts.
+- **Chat history is session-local:** Uploaded documents persist across server restarts in SQLite + ChromaDB, while conversation history lives in browser memory for the current session.
+- **CDN assets in frontend:** Styling, Marked.js, DOMPurify, FontAwesome, and PDF.js canvas rendering require CDN access (Markdown rendering safely falls back to plain text if DOMPurify cannot load).
+- **Similarity threshold:** `RAG_MIN_SIMILARITY=0.55` is calibrated for `BAAI/bge-small-en-v1.5` on academic evaluation queries; tune in `.env` if your corpus uses very different phrasing.

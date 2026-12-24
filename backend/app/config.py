@@ -92,7 +92,7 @@ class Settings(BaseModel):
     model_config = ConfigDict(frozen=True, extra="ignore")
 
     app_name: str = "ParentLM API"
-    app_version: str = "2.0.0-phase1-m2"
+    app_version: str = "2.0.0"
 
     gemini_api_key: Optional[SecretStr] = None
     gemini_model: str = "gemini-2.5-flash"
