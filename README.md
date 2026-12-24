@@ -188,3 +188,20 @@ All tests mock Gemini API responses using `httpx.MockTransport`, so **no API key
   .\.venv\Scripts\python.exe -m pytest -v backend/tests
   ```
   Semantic retrieval and RAG answer generation are deferred to Milestone 5.
+
+### Milestone 5 — Semantic Retrieval, Relevance Filtering & RAG Context Construction
+
+- **Retrieval schemas** (`backend/app/schemas/retrieval.py`): Pydantic models (`extra="forbid"`) for `CitationMetadata`, `RetrievedChildChunk`, `ExpandedParentContext`, `RetrievalResult`, `ContextBlock`, and `BuiltContext`.
+- **ChromaDB cosine search** (`backend/app/services/chroma_service.py`): Adds `query_similar_vectors(...)` with mandatory `owner_id`/`workspace_id` `$and` filtering, optional `document_ids` filtering, empty-collection safety, and `cosine_distance_to_similarity(d) = 1 - d` (clamped to `[-1, 1]` for float precision only; never inflated).
+- **Retrieval & parent expansion** (`backend/app/services/retrieval_service.py`):
+  `query → LocalEmbeddingService (cached CPU BAAI/bge-small-en-v1.5, normalized, <=512 tokens) → ChromaDB top candidate_k (12) → owner/workspace & ready-status defense-in-depth check → filter sim >= rag_min_similarity (0.55) → top_k (6) → SQLite parent lookup & dedup (blocking missing/cross-doc/cross-page parents) → deterministic ranking`.
+- **Context construction** (`backend/app/services/context_builder.py`): Builds cited, delimited `<<<SOURCE N START: ...>>>` / `<<<SOURCE N END>>>` blocks wrapped in an untrusted-data safety header, neutralizes embedded delimiter markers (`<<<`/`>>>` → `‹‹‹`/`›››`), deduplicates identical parent passages, enforces `RAG_MAX_CONTEXT_CHARS` (`12000`) strictly with word-safe truncation, and returns explicit empty state (`has_sufficient_evidence=False`) when no relevant passage meets threshold.
+- **Evaluation & threshold calibration** (`backend/tests/test_retrieval_eval.py`): Evaluated 10 deterministic queries (6 relevant math/science/schedule + 4 irrelevant including a school-bus near-domain query) with cached `BAAI/bge-small-en-v1.5`:
+  - Relevant similarity range: `0.7073–0.8736` (`6/6` exact doc+page hits)
+  - Irrelevant similarity range: `0.3804–0.4948` (`4/4` rejected below `0.55`)
+  - Retained `RAG_MIN_SIMILARITY=0.55` (sits cleanly inside the `[0.4948, 0.7073]` gap; re-evaluate on larger real-world PDFs later).
+- **Tests**: Run all unit, integration, and retrieval evaluation tests with:
+  ```powershell
+  .\.venv\Scripts\python.exe -m pytest -v backend/tests
+  ```
+  Chat API integration (`/api/chat`) and frontend changes are deferred to subsequent milestones.

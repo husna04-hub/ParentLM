@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +46,35 @@ class IndexedVectorRecord:
     document: Optional[str]
     metadata: dict[str, Any]
     embedding: Optional[list[float]] = None
+
+
+@dataclass(frozen=True)
+class SimilarityMatch:
+    """Single candidate match returned from cosine similarity search."""
+
+    id: str
+    document: str
+    metadata: dict[str, Any]
+    distance: float
+    similarity: float
+
+
+def cosine_distance_to_similarity(distance: float) -> float:
+    """Convert ChromaDB cosine distance (`1 - cos`) to cosine similarity (`[-1, 1]`)."""
+    val = float(distance)
+    if not math.isfinite(val):
+        raise ChromaStoreError(
+            "ChromaDB returned a non-finite distance value.",
+            code="invalid_similarity_distance",
+            status_code=500,
+        )
+    # Clamp only floating-point epsilon overshoot; never inflate weak scores.
+    raw = 1.0 - val
+    if raw > 1.0:
+        return 1.0
+    if raw < -1.0:
+        return -1.0
+    return raw
 
 
 def build_vector_id(child_chunk_id: str) -> str:
@@ -454,6 +484,107 @@ class ChromaVectorStore:
                 code="chroma_count_failed",
                 status_code=500,
             ) from exc
+
+    def query_similar_vectors(
+        self,
+        *,
+        query_embedding: Sequence[float],
+        n_results: int,
+        owner_id: str,
+        workspace_id: str,
+        document_ids: Optional[Sequence[str]] = None,
+    ) -> list[SimilarityMatch]:
+        """Search the cosine collection with mandatory owner/workspace scoping."""
+        if n_results <= 0:
+            raise ChromaStoreError(
+                "n_results must be a positive integer.",
+                code="invalid_query_params",
+                status_code=400,
+            )
+        if not query_embedding:
+            raise ChromaStoreError(
+                "query_embedding cannot be empty.",
+                code="invalid_query_embedding",
+                status_code=400,
+            )
+
+        safe_owner = validate_scope_id(owner_id, field_name="owner_id")
+        safe_workspace = validate_scope_id(workspace_id, field_name="workspace_id")
+        clauses: list[dict[str, Any]] = [
+            {"owner_id": safe_owner},
+            {"workspace_id": safe_workspace},
+        ]
+        if document_ids is not None:
+            safe_doc_ids = [validate_document_id(doc_id) for doc_id in document_ids]
+            if not safe_doc_ids:
+                return []
+            if len(safe_doc_ids) == 1:
+                clauses.append({"document_id": safe_doc_ids[0]})
+            else:
+                clauses.append({"document_id": {"$in": safe_doc_ids}})
+
+        where_filter: dict[str, Any] = {"$and": clauses}
+
+        total = self.collection_count()
+        if total == 0:
+            return []
+        effective_n = min(int(n_results), total)
+
+        safe_embedding = [float(v) for v in query_embedding]
+        collection = self._get_collection()
+        try:
+            raw = collection.query(
+                query_embeddings=[safe_embedding],
+                n_results=effective_n,
+                where=where_filter,
+                include=["documents", "metadatas", "distances"],
+            )
+        except Exception as exc:
+            raise ChromaStoreError(
+                "Failed to query vectors from ChromaDB.",
+                code="chroma_query_failed",
+                status_code=500,
+            ) from exc
+
+        ids_lists = raw.get("ids") or []
+        docs_lists = raw.get("documents") or []
+        metas_lists = raw.get("metadatas") or []
+        dists_lists = raw.get("distances") or []
+
+        if not ids_lists or not ids_lists[0]:
+            return []
+
+        ids = ids_lists[0]
+        docs = docs_lists[0] if docs_lists else []
+        metas = metas_lists[0] if metas_lists else []
+        dists = dists_lists[0] if dists_lists else []
+
+        matches: list[SimilarityMatch] = []
+        for idx, vid in enumerate(ids):
+            if idx >= len(dists):
+                continue
+            dist = float(dists[idx])
+            sim = cosine_distance_to_similarity(dist)
+            meta = dict(metas[idx]) if idx < len(metas) and metas[idx] is not None else {}
+            doc_text = str(docs[idx]) if idx < len(docs) and docs[idx] is not None else ""
+            matches.append(
+                SimilarityMatch(
+                    id=str(vid),
+                    document=doc_text,
+                    metadata=meta,
+                    distance=max(0.0, min(2.0, dist)),
+                    similarity=sim,
+                )
+            )
+
+        matches.sort(key=lambda m: (-m.similarity, m.id))
+        logger.info(
+            "Queried ChromaDB collection=%s requested=%d returned=%d",
+            self._collection_name,
+            n_results,
+            len(matches),
+        )
+        return matches
 
     def close(self) -> None:
         """Release references to the ChromaDB client and collection cleanly."""
