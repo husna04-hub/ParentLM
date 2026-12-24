@@ -10,6 +10,9 @@
     
     <!-- Marked.js for parsing Markdown in AI responses -->
     <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+
+    <!-- DOMPurify for safe HTML sanitisation of rendered Markdown -->
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.4/dist/purify.min.js"></script>
     
     <!-- FontAwesome for icons -->
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
@@ -28,11 +31,27 @@
         ::-webkit-scrollbar-thumb:hover { background: #94a3b8; }
         
         /* Markdown rendering styles */
+        .prose { overflow-wrap: break-word; word-break: normal; hyphens: none; line-height: 1.55; }
         .prose p { margin-bottom: 0.75em; }
+        .prose p:last-child { margin-bottom: 0; }
         .prose ul { list-style-type: disc; margin-left: 1.5em; margin-bottom: 0.75em; }
         .prose ol { list-style-type: decimal; margin-left: 1.5em; margin-bottom: 0.75em; }
+        .prose li { margin-bottom: 0.25em; }
         .prose strong { font-weight: 600; color: #1f2937; }
-        .prose h3, .prose h4 { font-weight: 600; margin-top: 1em; margin-bottom: 0.5em; color: #111827; }
+        .prose h1, .prose h2, .prose h3, .prose h4 { font-weight: 600; margin-top: 1em; margin-bottom: 0.5em; color: #111827; line-height: 1.3; }
+        .prose h1 { font-size: 1.15em; }
+        .prose h2 { font-size: 1.075em; }
+        .prose h1:first-child, .prose h2:first-child, .prose h3:first-child, .prose h4:first-child { margin-top: 0; }
+        .prose blockquote { border-left: 3px solid #cbd5e1; padding-left: 0.75em; color: #4b5563; margin: 0.75em 0; }
+        .prose hr { border: 0; border-top: 1px solid #e5e7eb; margin: 0.9em 0; }
+        .prose a { color: #2563eb; text-decoration: underline; }
+        .prose pre { background: #f3f4f6; padding: 0.75em; border-radius: 0.5rem; overflow-x: auto; margin-bottom: 0.75em; }
+        .prose code { background: #f3f4f6; padding: 0.1em 0.3em; border-radius: 0.25rem; font-size: 0.875em; }
+        .prose pre code { background: transparent; padding: 0; }
+        .prose .table-wrapper { overflow-x: auto; margin: 0.75em 0; }
+        .prose table { border-collapse: collapse; width: 100%; font-size: 0.85em; }
+        .prose th, .prose td { border: 1px solid #e5e7eb; padding: 0.45em 0.65em; text-align: left; vertical-align: top; }
+        .prose th { background: #f9fafb; font-weight: 600; color: #111827; }
         
         /* Chat loading animation */
         @keyframes pulse-dots {
@@ -58,17 +77,20 @@
             <span class="text-xs font-medium bg-blue-100 text-blue-800 px-2 py-1 rounded-full ml-2">Beta</span>
         </div>
         
-        <!-- API Key Configuration -->
-        <div class="flex items-center gap-3 bg-gray-50 p-1.5 rounded-lg border border-gray-200">
-            <div class="relative flex items-center">
-                <i class="fa-solid fa-key absolute left-3 text-gray-400 text-sm"></i>
-                <input type="password" id="api-key-input" placeholder="Enter Gemini API Key..." 
-                       class="pl-9 pr-4 py-1.5 text-sm rounded-md border-gray-300 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 outline-none w-64 bg-white transition-all">
+        <!-- Backend & Gemini Status (API key is managed securely on the backend) -->
+        <div class="flex items-center gap-3 bg-gray-50 px-3 py-1.5 rounded-lg border border-gray-200">
+            <div class="flex items-center gap-2 text-xs text-gray-500">
+                <i class="fa-solid fa-shield-halved text-blue-600"></i>
+                <span class="hidden sm:inline">Server-Managed Key</span>
             </div>
-            <div class="flex items-center gap-2 px-2" title="API Connection Status">
-                <div id="api-status-dot" class="w-3 h-3 rounded-full bg-red-500 transition-colors duration-300 shadow-sm"></div>
-                <span id="api-status-text" class="text-xs font-medium text-gray-600">Disconnected</span>
+            <div class="h-4 w-px bg-gray-200"></div>
+            <div class="flex items-center gap-2 px-1" title="Backend & Gemini Connection Status">
+                <div id="api-status-dot" class="w-3 h-3 rounded-full bg-yellow-400 transition-colors duration-300 shadow-sm"></div>
+                <span id="api-status-text" class="text-xs font-medium text-gray-600">Checking...</span>
             </div>
+            <button type="button" id="refresh-status-btn" class="text-gray-400 hover:text-blue-600 transition-colors p-1 rounded" title="Refresh backend connection status">
+                <i class="fa-solid fa-rotate-right text-xs"></i>
+            </button>
         </div>
     </header>
 
@@ -143,12 +165,12 @@
                         <i class="fa-solid fa-robot text-blue-600 text-sm"></i>
                     </div>
                     <div class="bg-white border border-gray-200 p-3 rounded-2xl rounded-tl-none shadow-sm text-sm text-gray-700 w-[85%] prose">
-                        <p>Hello! I'm <strong>ParentLM</strong>. Please upload your child's report cards, exam schedules, or syllabi on the left.</p>
-                        <p>Once uploaded, ask me questions like:</p>
+                        <p>Hello! I'm <strong>ParentLM</strong>. Ask any academic question directly, or upload report cards, exam schedules, or syllabi on the left.</p>
+                        <p>Try asking questions like:</p>
                         <ul>
-                            <li>"How is my child performing in Math?"</li>
+                            <li>"Explain photosynthesis with a simple example."</li>
                             <li>"When is the next science exam?"</li>
-                            <li>"Are there any areas where they need improvement?"</li>
+                            <li>"What are the strengths and areas to improve in Math?"</li>
                         </ul>
                     </div>
                 </div>
@@ -157,7 +179,7 @@
             <!-- Chat Input -->
             <div class="p-4 bg-white border-t border-gray-200 shrink-0">
                 <form id="chat-form" class="relative flex items-end gap-2">
-                    <textarea id="chat-input" rows="1" placeholder="Ask about the documents..." 
+                    <textarea id="chat-input" rows="1" placeholder="Ask a question or about your documents..." 
                               class="w-full bg-gray-100 border border-gray-200 rounded-xl py-3 pl-4 pr-12 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:bg-white transition-all resize-none max-h-32"
                               style="min-height: 46px;"></textarea>
                     <button type="submit" id="send-btn" disabled
@@ -165,8 +187,9 @@
                         <i class="fa-solid fa-paper-plane text-sm"></i>
                     </button>
                 </form>
-                <div class="text-[10px] text-center text-gray-400 mt-2">
-                    Uses Gemini 2.5 Flash. AI can make mistakes.
+                <div id="chat-error-hint" class="hidden text-[11px] text-red-600 mt-1.5 px-1"></div>
+                <div id="chat-footer-note" class="text-[10px] text-center text-gray-400 mt-2">
+                    Uses Gemini 2.5 Flash via secure backend. AI can make mistakes.
                 </div>
             </div>
         </aside>
@@ -174,20 +197,70 @@
     </div>
 
     <script>
+        // --- Configuration & Constants ---
+        const LIMITS = {
+            MAX_DOCUMENTS: 20,
+            MAX_FILE_BYTES: 20 * 1024 * 1024, // 20 MB per file
+            MAX_DOCUMENT_CHARS: 200000,
+            MAX_TOTAL_DOCUMENT_CHARS: 400000,
+            MAX_MESSAGE_CHARS: 4000,
+            REQUEST_TIMEOUT_MS: 65000,
+            HEALTH_TIMEOUT_MS: 8000,
+            ALLOWED_EXTENSIONS: ['.pdf', '.txt', '.md', '.csv']
+        };
+
+        function resolveApiBaseUrl() {
+            const meta = document.querySelector('meta[name="parentlm-api-base"]');
+            if (meta && meta.content && meta.content.trim()) {
+                return meta.content.trim().replace(/\/+$/, '');
+            }
+            const { protocol, hostname, port } = window.location;
+            if (protocol === 'file:') {
+                return 'http://127.0.0.1:8000';
+            }
+            if ((hostname === '127.0.0.1' || hostname === 'localhost') && port && port !== '8000') {
+                return `${protocol}//${hostname}:8000`;
+            }
+            return ''; // Same-origin when served by FastAPI
+        }
+
+        const API_BASE_URL = resolveApiBaseUrl();
+
+        // --- Configure DOMPurify (defense-in-depth for rendered Markdown) ---
+        if (window.DOMPurify && typeof window.DOMPurify.addHook === 'function') {
+            window.DOMPurify.addHook('afterSanitizeAttributes', (node) => {
+                if (node.tagName === 'A') {
+                    node.setAttribute('target', '_blank');
+                    node.setAttribute('rel', 'noopener noreferrer');
+                }
+            });
+        }
+
+        const DOMPURIFY_CONFIG = {
+            USE_PROFILES: { html: true },
+            FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button', 'textarea', 'select', 'meta', 'base', 'link'],
+            FORBID_ATTR: ['style', 'onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur', 'srcdoc'],
+            ALLOW_DATA_ATTR: false
+        };
+
         // --- State Management ---
-        const apiKey = ""; // Execution environment can inject API key here
         const state = {
-            apiKey: apiKey,
+            backendReachable: false,
+            geminiConfigured: false,
+            modelName: 'gemini-2.5-flash',
             documents: [], // { id, name, type, textContent, rawFile }
             activeDocId: null,
-            chatHistory: [] // { role: 'user' | 'model', parts: [{ text: string }] }
+            chatHistory: [], // { role: 'user' | 'model', text: string }
+            isRequestInFlight: false,
+            chatSessionId: 0,
+            activeAbortController: null
         };
 
         // --- DOM Elements ---
         const ui = {
-            apiKeyInput: document.getElementById('api-key-input'),
             apiStatusDot: document.getElementById('api-status-dot'),
             apiStatusText: document.getElementById('api-status-text'),
+            refreshStatusBtn: document.getElementById('refresh-status-btn'),
             fileUpload: document.getElementById('file-upload'),
             docList: document.getElementById('document-list'),
             emptyDocsMsg: document.getElementById('empty-docs-msg'),
@@ -198,141 +271,283 @@
             chatContainer: document.getElementById('chat-container'),
             chatForm: document.getElementById('chat-form'),
             chatInput: document.getElementById('chat-input'),
+            chatErrorHint: document.getElementById('chat-error-hint'),
+            chatFooterNote: document.getElementById('chat-footer-note'),
             sendBtn: document.getElementById('send-btn'),
             clearChatBtn: document.getElementById('clear-chat-btn')
         };
 
-        // Initialize API status if environment key is provided
-        if (state.apiKey) {
-            ui.apiKeyInput.value = "••••••••••••••••••••••••";
-            ui.apiStatusDot.classList.replace('bg-red-500', 'bg-green-500');
-            ui.apiStatusText.textContent = 'Connected';
+        // --- Backend Status Logic ---
+        function setStatusIndicator(colorClass, label, titleText) {
+            ui.apiStatusDot.className = `w-3 h-3 rounded-full transition-colors duration-300 shadow-sm ${colorClass}`;
+            ui.apiStatusText.textContent = label;
+            if (titleText) {
+                ui.apiStatusDot.parentElement.setAttribute('title', titleText);
+            }
         }
 
-        // --- API Key Logic ---
-        ui.apiKeyInput.addEventListener('input', (e) => {
-            state.apiKey = e.target.value.trim();
-            if (state.apiKey.length > 20) {
-                ui.apiStatusDot.classList.replace('bg-red-500', 'bg-green-500');
-                ui.apiStatusText.textContent = 'Connected';
-                ui.sendBtn.disabled = ui.chatInput.value.trim() === '';
+        function updateSendButtonState() {
+            const text = ui.chatInput.value.trim();
+            const tooLong = text.length > LIMITS.MAX_MESSAGE_CHARS;
+            const canSend =
+                !state.isRequestInFlight &&
+                state.backendReachable &&
+                state.geminiConfigured &&
+                text.length > 0 &&
+                !tooLong;
+
+            ui.sendBtn.disabled = !canSend;
+
+            if (tooLong) {
+                showInputHint(`Message exceeds ${LIMITS.MAX_MESSAGE_CHARS} characters (${text.length}/${LIMITS.MAX_MESSAGE_CHARS}).`);
             } else {
-                ui.apiStatusDot.classList.replace('bg-green-500', 'bg-red-500');
-                ui.apiStatusText.textContent = 'Disconnected';
-                ui.sendBtn.disabled = true;
+                hideInputHint();
             }
+        }
+
+        function showInputHint(message) {
+            ui.chatErrorHint.textContent = message;
+            ui.chatErrorHint.classList.remove('hidden');
+        }
+
+        function hideInputHint() {
+            ui.chatErrorHint.textContent = '';
+            ui.chatErrorHint.classList.add('hidden');
+        }
+
+        async function checkBackendHealth() {
+            setStatusIndicator('bg-yellow-400', 'Checking...', 'Checking backend connection...');
+            const controller = new AbortController();
+            const timeoutId = setTimeout(() => controller.abort(), LIMITS.HEALTH_TIMEOUT_MS);
+
+            try {
+                const response = await fetch(`${API_BASE_URL}/api/health`, {
+                    method: 'GET',
+                    signal: controller.signal
+                });
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+                const data = await response.json();
+                state.backendReachable = true;
+                state.geminiConfigured = Boolean(data.gemini_configured);
+                if (typeof data.model === 'string' && data.model.trim()) {
+                    state.modelName = data.model.trim();
+                    ui.chatFooterNote.textContent = `Uses ${state.modelName} via secure backend. AI can make mistakes.`;
+                }
+
+                if (state.geminiConfigured) {
+                    setStatusIndicator('bg-green-500', 'Connected', 'Backend connected and Gemini API key configured.');
+                } else {
+                    setStatusIndicator('bg-amber-500', 'API Key Missing', 'Backend is running, but GEMINI_API_KEY is not set in .env.');
+                }
+            } catch (error) {
+                state.backendReachable = false;
+                state.geminiConfigured = false;
+                setStatusIndicator('bg-red-500', 'Disconnected', 'Cannot reach ParentLM backend. Start FastAPI server and click refresh.');
+            } finally {
+                clearTimeout(timeoutId);
+                updateSendButtonState();
+            }
+        }
+
+        ui.refreshStatusBtn.addEventListener('click', () => {
+            checkBackendHealth();
         });
 
-        // --- File Upload & Processing Logic ---
+        // Initial health check on page load
+        checkBackendHealth();
+
+        // --- File Validation & Upload Logic ---
+        function getFileExtension(filename) {
+            const lastDot = filename.lastIndexOf('.');
+            return lastDot >= 0 ? filename.slice(lastDot).toLowerCase() : '';
+        }
+
+        function validateUploadFile(file) {
+            const ext = getFileExtension(file.name);
+            if (!LIMITS.ALLOWED_EXTENSIONS.includes(ext)) {
+                return `Unsupported file type (${ext || 'unknown'}). Upload PDF, TXT, MD, or CSV.`;
+            }
+            if (file.size === 0) {
+                return 'File is empty.';
+            }
+            if (file.size > LIMITS.MAX_FILE_BYTES) {
+                return `File exceeds the ${Math.round(LIMITS.MAX_FILE_BYTES / (1024 * 1024))} MB limit.`;
+            }
+            if (state.documents.length >= LIMITS.MAX_DOCUMENTS) {
+                return `Maximum of ${LIMITS.MAX_DOCUMENTS} documents reached.`;
+            }
+            return null;
+        }
+
+        function createDocCardElement(id) {
+            const docItem = document.createElement('div');
+            docItem.id = id;
+            docItem.className = 'bg-white border border-gray-200 rounded-lg p-3 flex items-center gap-3 cursor-pointer hover:border-blue-300 transition-colors relative overflow-hidden group';
+            return docItem;
+        }
+
+        function renderDocStatus(element, { iconClasses, name, subtitle, nameClass = 'text-gray-800', subClass = 'text-gray-400' }) {
+            const iconWrap = document.createElement('div');
+            iconWrap.className = 'text-xl w-6 flex justify-center shrink-0';
+            const icon = document.createElement('i');
+            icon.className = iconClasses;
+            iconWrap.appendChild(icon);
+
+            const body = document.createElement('div');
+            body.className = 'flex-1 min-w-0';
+
+            const nameEl = document.createElement('div');
+            nameEl.className = `text-sm font-medium truncate ${nameClass}`;
+            nameEl.setAttribute('title', name);
+            nameEl.textContent = name;
+
+            const subEl = document.createElement('div');
+            subEl.className = `text-xs truncate ${subClass}`;
+            subEl.setAttribute('title', subtitle);
+            subEl.textContent = subtitle;
+
+            body.appendChild(nameEl);
+            body.appendChild(subEl);
+
+            element.replaceChildren(iconWrap, body);
+        }
+
         ui.fileUpload.addEventListener('change', async (e) => {
-            const files = Array.from(e.target.files);
+            const files = Array.from(e.target.files || []);
             if (!files.length) return;
 
-            // Hide empty message
             ui.emptyDocsMsg.style.display = 'none';
 
             for (const file of files) {
-                const id = 'doc_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-                
-                // Show loading state in UI for this doc
-                const docItem = document.createElement('div');
-                docItem.id = id;
-                docItem.className = 'bg-white border border-gray-200 rounded-lg p-3 flex items-center gap-3 cursor-pointer hover:border-blue-300 transition-colors relative overflow-hidden group';
-                docItem.innerHTML = `
-                    <div class="text-blue-500 text-xl w-6 flex justify-center shrink-0">
-                        <i class="fa-solid fa-spinner fa-spin"></i>
-                    </div>
-                    <div class="flex-1 min-w-0">
-                        <div class="text-sm font-medium text-gray-800 truncate" title="${file.name}">${file.name}</div>
-                        <div class="text-xs text-gray-400">Processing text...</div>
-                    </div>
-                `;
+                const id = 'doc_' + Date.now() + '_' + Math.random().toString(36).slice(2, 11);
+                const docItem = createDocCardElement(id);
+
+                const validationError = validateUploadFile(file);
+                if (validationError) {
+                    renderDocStatus(docItem, {
+                        iconClasses: 'fa-solid fa-circle-exclamation text-red-500',
+                        name: file.name,
+                        subtitle: validationError,
+                        nameClass: 'text-red-600',
+                        subClass: 'text-red-400'
+                    });
+                    ui.docList.appendChild(docItem);
+                    continue;
+                }
+
+                renderDocStatus(docItem, {
+                    iconClasses: 'fa-solid fa-spinner fa-spin text-blue-500',
+                    name: file.name,
+                    subtitle: 'Processing text...'
+                });
                 ui.docList.appendChild(docItem);
 
                 try {
                     let textContent = '';
-                    if (file.type === 'application/pdf') {
+                    const isPdf = file.type === 'application/pdf' || getFileExtension(file.name) === '.pdf';
+                    if (isPdf) {
                         textContent = await extractTextFromPDF(file);
                     } else {
-                        textContent = await file.text(); // For TXT, MD, CSV
+                        textContent = await file.text();
                     }
 
-                    const docObj = { id, name: file.name, type: file.type, textContent, rawFile: file };
-                    state.documents.push(docObj);
-                    
-                    // Update UI Item
-                    updateDocItemUI(docObj, docItem);
+                    if (textContent.length > LIMITS.MAX_DOCUMENT_CHARS) {
+                        throw new Error(`Extracted text exceeds ${LIMITS.MAX_DOCUMENT_CHARS.toLocaleString()} characters.`);
+                    }
 
-                    // Add click listener
+                    const totalChars = state.documents.reduce((sum, doc) => sum + doc.textContent.length, 0);
+                    if (totalChars + textContent.length > LIMITS.MAX_TOTAL_DOCUMENT_CHARS) {
+                        throw new Error(`Combined document text exceeds ${LIMITS.MAX_TOTAL_DOCUMENT_CHARS.toLocaleString()} characters.`);
+                    }
+
+                    const docObj = {
+                        id,
+                        name: file.name,
+                        type: file.type || (isPdf ? 'application/pdf' : 'text/plain'),
+                        isPdf,
+                        textContent,
+                        rawFile: file
+                    };
+                    state.documents.push(docObj);
+
+                    updateDocItemUI(docObj, docItem);
                     docItem.addEventListener('click', () => selectDocument(id));
-                    
-                    // Auto-select first doc
+
                     if (state.documents.length === 1) {
                         selectDocument(id);
                     }
-
                 } catch (error) {
-                    console.error("Error processing file", error);
-                    docItem.innerHTML = `
-                        <div class="text-red-500 text-xl w-6 flex justify-center shrink-0"><i class="fa-solid fa-circle-exclamation"></i></div>
-                        <div class="flex-1 min-w-0">
-                            <div class="text-sm font-medium text-red-600 truncate" title="${file.name}">${file.name}</div>
-                            <div class="text-xs text-red-400">Failed to read</div>
-                        </div>
-                    `;
+                    console.error('Error processing file:', error);
+                    renderDocStatus(docItem, {
+                        iconClasses: 'fa-solid fa-circle-exclamation text-red-500',
+                        name: file.name,
+                        subtitle: error?.message || 'Failed to read',
+                        nameClass: 'text-red-600',
+                        subClass: 'text-red-400'
+                    });
                 }
             }
-            
+
             ui.docCount.textContent = state.documents.length;
-            ui.fileUpload.value = ''; // Reset input
+            ui.fileUpload.value = '';
         });
 
         // Background text extraction for the AI context
         async function extractTextFromPDF(file) {
+            if (typeof pdfjsLib === 'undefined') {
+                throw new Error('PDF.js failed to load. Check your internet connection.');
+            }
             try {
                 const arrayBuffer = await file.arrayBuffer();
                 const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
                 let fullText = '';
-                
+
                 for (let i = 1; i <= pdf.numPages; i++) {
                     const page = await pdf.getPage(i);
                     const textContent = await page.getTextContent();
                     const pageText = textContent.items.map(item => item.str).join(' ');
                     fullText += `--- Page ${i} ---\n${pageText}\n\n`;
                 }
-                return fullText || "(No readable text found in this PDF. It might be an image/scan.)";
+                return fullText || '(No readable text found in this PDF. It might be an image/scan.)';
             } catch (err) {
-                throw new Error("PDF processing failed");
+                throw new Error('PDF processing failed');
             }
         }
 
         function updateDocItemUI(doc, element) {
-            const iconClass = doc.type === 'application/pdf' ? 'fa-file-pdf text-red-500' : 
-                              doc.type === 'text/csv' ? 'fa-file-csv text-green-500' : 
-                              'fa-file-lines text-blue-500';
-            
-            element.innerHTML = `
-                <div class="text-xl w-6 flex justify-center shrink-0">
-                    <i class="fa-regular ${iconClass}"></i>
-                </div>
-                <div class="flex-1 min-w-0">
-                    <div class="text-sm font-medium text-gray-800 truncate" title="${doc.name}">${doc.name}</div>
-                    <div class="text-[10px] text-gray-400 uppercase">${doc.type.split('/')[1] || 'TXT'} • ${(doc.rawFile.size / 1024).toFixed(1)} KB</div>
-                </div>
-                <button class="delete-doc hidden group-hover:block absolute right-2 bg-red-100 text-red-600 w-6 h-6 rounded flex items-center justify-center hover:bg-red-200 transition-colors">
-                    <i class="fa-solid fa-times text-xs"></i>
-                </button>
-            `;
+            const iconClass = doc.isPdf
+                ? 'fa-regular fa-file-pdf text-red-500'
+                : (doc.type === 'text/csv' || getFileExtension(doc.name) === '.csv')
+                    ? 'fa-regular fa-file-csv text-green-500'
+                    : 'fa-regular fa-file-lines text-blue-500';
 
-            // Delete functionality
-            element.querySelector('.delete-doc').addEventListener('click', (e) => {
+            const labelType = (doc.type.split('/')[1] || getFileExtension(doc.name).replace('.', '') || 'TXT').toUpperCase();
+            const sizeKb = (doc.rawFile.size / 1024).toFixed(1);
+
+            renderDocStatus(element, {
+                iconClasses: iconClass,
+                name: doc.name,
+                subtitle: `${labelType} • ${sizeKb} KB`,
+                subClass: 'text-[10px] text-gray-400 uppercase'
+            });
+
+            const deleteBtn = document.createElement('button');
+            deleteBtn.type = 'button';
+            deleteBtn.className = 'delete-doc hidden group-hover:flex absolute right-2 bg-red-100 text-red-600 w-6 h-6 rounded items-center justify-center hover:bg-red-200 transition-colors';
+            deleteBtn.setAttribute('title', 'Remove document');
+            const deleteIcon = document.createElement('i');
+            deleteIcon.className = 'fa-solid fa-times text-xs';
+            deleteBtn.appendChild(deleteIcon);
+            deleteBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 deleteDocument(doc.id, element);
             });
+            element.appendChild(deleteBtn);
         }
 
         function selectDocument(id) {
-            // Update active state in list sidebar
             document.querySelectorAll('#document-list > div').forEach(el => {
                 el.classList.remove('bg-blue-50', 'border-blue-300');
                 el.classList.add('bg-white', 'border-gray-200');
@@ -345,18 +560,25 @@
 
             state.activeDocId = id;
             const doc = state.documents.find(d => d.id === id);
-            
+
             if (doc) {
                 ui.viewerEmptyState.style.display = 'none';
                 ui.viewerTitle.textContent = doc.name;
-                
-                if (doc.type === 'application/pdf') {
-                    // Safe Canvas rendering for PDFs (fixes cross-origin/sandbox iframe issues)
-                    ui.viewerContainer.innerHTML = `<div id="pdf-render-container" class="w-full h-full overflow-y-auto bg-gray-300 p-6 flex flex-col items-center gap-6"></div>`;
-                    renderPDFAsCanvases(doc.rawFile, document.getElementById('pdf-render-container'));
+
+                if (doc.isPdf) {
+                    const pdfContainer = document.createElement('div');
+                    pdfContainer.id = 'pdf-render-container';
+                    pdfContainer.className = 'w-full h-full overflow-y-auto bg-gray-300 p-6 flex flex-col items-center gap-6';
+                    ui.viewerContainer.replaceChildren(pdfContainer);
+                    renderPDFAsCanvases(doc.rawFile, pdfContainer);
                 } else {
-                    // Standard text rendering for TXT/CSV/MD
-                    ui.viewerContainer.innerHTML = `<div class="w-full h-full p-6 overflow-y-auto bg-white"><pre class="text-sm text-gray-700 whitespace-pre-wrap font-sans max-w-4xl mx-auto">${escapeHTML(doc.textContent)}</pre></div>`;
+                    const wrapper = document.createElement('div');
+                    wrapper.className = 'w-full h-full p-6 overflow-y-auto bg-white';
+                    const pre = document.createElement('pre');
+                    pre.className = 'text-sm text-gray-700 whitespace-pre-wrap font-sans max-w-4xl mx-auto';
+                    pre.textContent = doc.textContent;
+                    wrapper.appendChild(pre);
+                    ui.viewerContainer.replaceChildren(wrapper);
                 }
             }
         }
@@ -364,34 +586,48 @@
         // Visually draws the PDF directly into the DOM
         async function renderPDFAsCanvases(file, container) {
             try {
-                container.innerHTML = '<div class="text-blue-500 my-20 flex flex-col items-center"><i class="fa-solid fa-spinner fa-spin text-4xl mb-4"></i><span class="text-sm font-medium">Rendering PDF Pages...</span></div>';
-                
+                const loadingWrap = document.createElement('div');
+                loadingWrap.className = 'text-blue-500 my-20 flex flex-col items-center';
+                const spinner = document.createElement('i');
+                spinner.className = 'fa-solid fa-spinner fa-spin text-4xl mb-4';
+                const label = document.createElement('span');
+                label.className = 'text-sm font-medium';
+                label.textContent = 'Rendering PDF Pages...';
+                loadingWrap.append(spinner, label);
+                container.replaceChildren(loadingWrap);
+
+                if (typeof pdfjsLib === 'undefined') {
+                    throw new Error('PDF.js unavailable');
+                }
+
                 const arrayBuffer = await file.arrayBuffer();
                 const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-                container.innerHTML = ''; 
+                container.replaceChildren();
 
                 for (let i = 1; i <= pdf.numPages; i++) {
                     const page = await pdf.getPage(i);
                     const viewport = page.getViewport({ scale: 1.5 });
-                    
+
                     const canvas = document.createElement('canvas');
                     const ctx = canvas.getContext('2d');
                     canvas.height = viewport.height;
                     canvas.width = viewport.width;
-                    
-                    // Styling for the PDF page canvas
+
                     canvas.className = 'shadow-lg bg-white max-w-full h-auto border border-gray-200 shrink-0';
                     container.appendChild(canvas);
 
-                    const renderContext = {
-                        canvasContext: ctx,
-                        viewport: viewport
-                    };
-                    await page.render(renderContext).promise;
+                    await page.render({ canvasContext: ctx, viewport }).promise;
                 }
             } catch (error) {
-                console.error("PDF Visual Render Error:", error);
-                container.innerHTML = '<div class="text-red-500 p-4 bg-white rounded shadow text-center my-20"><i class="fa-solid fa-triangle-exclamation text-3xl mb-2"></i><br>Failed to visually render PDF.</div>';
+                console.error('PDF Visual Render Error:', error);
+                const errBox = document.createElement('div');
+                errBox.className = 'text-red-500 p-4 bg-white rounded shadow text-center my-20';
+                const icon = document.createElement('i');
+                icon.className = 'fa-solid fa-triangle-exclamation text-3xl mb-2';
+                const br = document.createElement('br');
+                const msg = document.createTextNode('Failed to visually render PDF.');
+                errBox.append(icon, br, msg);
+                container.replaceChildren(errBox);
             }
         }
 
@@ -399,11 +635,10 @@
             state.documents = state.documents.filter(d => d.id !== id);
             element.remove();
             ui.docCount.textContent = state.documents.length;
-            
+
             if (state.activeDocId === id) {
                 state.activeDocId = null;
-                ui.viewerContainer.innerHTML = '';
-                ui.viewerContainer.appendChild(ui.viewerEmptyState);
+                ui.viewerContainer.replaceChildren(ui.viewerEmptyState);
                 ui.viewerEmptyState.style.display = 'flex';
                 ui.viewerTitle.textContent = 'Select a document to view';
                 if (state.documents.length > 0) {
@@ -415,163 +650,279 @@
             }
         }
 
+        // --- Safe Markdown Rendering ---
+        function renderSafeMarkdownInto(container, markdownText) {
+            const normalized = String(markdownText ?? '')
+                .replace(/\r\n?/g, '\n')
+                .replace(/\u00ad/g, '');
+            if (window.marked && window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
+                const rawHtml = window.marked.parse(normalized, {
+                    breaks: false,
+                    gfm: true
+                });
+                const cleanHtml = window.DOMPurify.sanitize(rawHtml, DOMPURIFY_CONFIG);
+                container.innerHTML = cleanHtml;
+                // Wrap GFM tables using DOM APIs so wide tables scroll cleanly inside the bubble.
+                container.querySelectorAll('table').forEach((table) => {
+                    if (table.parentElement && table.parentElement.classList.contains('table-wrapper')) {
+                        return;
+                    }
+                    const wrapper = document.createElement('div');
+                    wrapper.className = 'table-wrapper';
+                    table.parentNode.insertBefore(wrapper, table);
+                    wrapper.appendChild(table);
+                });
+                return;
+            }
+            // Fail closed: if DOMPurify or Marked is unavailable, render plain text safely.
+            container.textContent = normalized;
+        }
+
+        function renderErrorInto(container, message, retryable = false) {
+            const span = document.createElement('span');
+            span.className = 'text-red-600';
+            const icon = document.createElement('i');
+            icon.className = 'fa-solid fa-triangle-exclamation mr-1';
+            span.appendChild(icon);
+            span.appendChild(document.createTextNode(`Error: ${message}`));
+            if (retryable) {
+                const hint = document.createElement('div');
+                hint.className = 'text-xs text-gray-500 mt-1';
+                hint.textContent = 'This looks temporary. Please try sending your question again in a moment.';
+                container.replaceChildren(span, hint);
+                return;
+            }
+            container.replaceChildren(span);
+        }
+
         // --- Chat Logic ---
         ui.chatInput.addEventListener('input', function() {
             this.style.height = 'auto';
             this.style.height = (this.scrollHeight < 128 ? this.scrollHeight : 128) + 'px';
-            ui.sendBtn.disabled = !this.value.trim() || state.apiKey.length < 20;
+            updateSendButtonState();
         });
 
         ui.chatInput.addEventListener('keydown', (e) => {
             if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
-                if (!ui.sendBtn.disabled) ui.chatForm.dispatchEvent(new Event('submit'));
+                if (!ui.sendBtn.disabled) {
+                    ui.chatForm.dispatchEvent(new Event('submit'));
+                }
             }
         });
 
         ui.clearChatBtn.addEventListener('click', () => {
+            // Abort any in-flight request and invalidate its session so late responses cannot corrupt history.
+            state.chatSessionId += 1;
+            if (state.activeAbortController) {
+                state.activeAbortController.abort();
+                state.activeAbortController = null;
+            }
+            state.isRequestInFlight = false;
             state.chatHistory = [];
-            const welcomeHtml = ui.chatContainer.firstElementChild.outerHTML; // Keep the welcome msg
-            ui.chatContainer.innerHTML = welcomeHtml;
+            ui.chatInput.disabled = false;
+            setSendButtonLoading(false);
+
+            const welcomeNode = ui.chatContainer.firstElementChild.cloneNode(true);
+            ui.chatContainer.replaceChildren(welcomeNode);
+            updateSendButtonState();
         });
 
         ui.chatForm.addEventListener('submit', async (e) => {
             e.preventDefault();
-            const message = ui.chatInput.value.trim();
-            if (!message || !state.apiKey) return;
 
-            // Reset input UI
+            // Strictly guard against concurrent submissions.
+            if (state.isRequestInFlight) return;
+
+            const message = ui.chatInput.value.trim();
+            if (!message) return;
+
+            if (message.length > LIMITS.MAX_MESSAGE_CHARS) {
+                showInputHint(`Message exceeds ${LIMITS.MAX_MESSAGE_CHARS} characters.`);
+                return;
+            }
+
+            if (!state.backendReachable) {
+                showInputHint('Backend is unreachable. Start the FastAPI server and click refresh.');
+                return;
+            }
+
+            if (!state.geminiConfigured) {
+                showInputHint('GEMINI_API_KEY is not configured in the backend .env file.');
+                return;
+            }
+
+            const requestSessionId = state.chatSessionId;
+            const historySnapshot = state.chatHistory.slice();
+
+            state.isRequestInFlight = true;
             ui.chatInput.value = '';
             ui.chatInput.style.height = 'auto';
-            ui.sendBtn.disabled = true;
+            ui.chatInput.disabled = true;
+            setSendButtonLoading(true);
+            hideInputHint();
 
-            // Add user message to UI & History
-            addChatMessage('user', message);
-            state.chatHistory.push({ role: 'user', parts: [{ text: message }] });
-
-            // Create loading bubble
-            const loadingBubble = addChatMessage('model', '<span class="typing-indicator font-medium text-gray-500">Thinking</span>');
+            addUserChatMessage(message);
+            const loadingBubble = addLoadingChatMessage();
 
             try {
-                const responseText = await callGeminiAPI(message);
-                
-                // Update history with AI response
-                state.chatHistory.push({ role: 'model', parts: [{ text: responseText }] });
-                
-                // Update UI with Markdown parsing
-                loadingBubble.querySelector('.prose').innerHTML = marked.parse(responseText);
+                const replyText = await callBackendChatAPI(message, historySnapshot);
+
+                // Ignore stale responses if chat was cleared while waiting.
+                if (requestSessionId !== state.chatSessionId) return;
+
+                state.chatHistory.push({ role: 'user', text: message });
+                state.chatHistory.push({ role: 'model', text: replyText });
+
+                renderSafeMarkdownInto(loadingBubble, replyText);
             } catch (error) {
-                console.error("API Error:", error);
-                loadingBubble.querySelector('.prose').innerHTML = `<span class="text-red-500"><i class="fa-solid fa-triangle-exclamation mr-1"></i> Error: ${error.message}</span>`;
-                // Remove the failed user prompt from history so they can try again smoothly
-                state.chatHistory.pop();
+                if (requestSessionId !== state.chatSessionId || error?.name === 'AbortError') {
+                    return;
+                }
+                console.error('Chat API Error:', error);
+                renderErrorInto(loadingBubble, error?.message || 'Request failed.', Boolean(error?.retryable));
+                // Do not push failed turn into chatHistory; keep prior history clean.
+                if (error?.code === 'gemini_not_configured') {
+                    state.geminiConfigured = false;
+                    setStatusIndicator('bg-amber-500', 'API Key Missing', 'Backend GEMINI_API_KEY is missing.');
+                }
+            } finally {
+                if (requestSessionId === state.chatSessionId) {
+                    state.isRequestInFlight = false;
+                    state.activeAbortController = null;
+                    ui.chatInput.disabled = false;
+                    setSendButtonLoading(false);
+                    updateSendButtonState();
+                    ui.chatInput.focus();
+                }
+                scrollToBottom();
             }
-            scrollToBottom();
         });
 
-        function addChatMessage(role, htmlContent) {
-            const isUser = role === 'user';
-            const div = document.createElement('div');
-            div.className = `flex items-end gap-3 ${isUser ? 'flex-row-reverse' : ''}`;
-            
-            const avatar = isUser 
-                ? `<div class="w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center shrink-0 text-white shadow-sm"><i class="fa-solid fa-user text-xs"></i></div>`
-                : `<div class="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center shrink-0 border border-blue-200"><i class="fa-solid fa-robot text-blue-600 text-sm"></i></div>`;
-            
-            const bubbleClasses = isUser
-                ? `bg-blue-600 text-white p-3 rounded-2xl rounded-tr-none shadow-sm text-sm max-w-[85%]`
-                : `bg-white border border-gray-200 p-3 rounded-2xl rounded-tl-none shadow-sm text-sm text-gray-700 max-w-[85%] prose prose-sm overflow-hidden`;
+        function setSendButtonLoading(loading) {
+            const icon = document.createElement('i');
+            icon.className = loading
+                ? 'fa-solid fa-spinner fa-spin text-sm'
+                : 'fa-solid fa-paper-plane text-sm';
+            ui.sendBtn.replaceChildren(icon);
+            if (loading) {
+                ui.sendBtn.disabled = true;
+            }
+        }
 
-            // If it's a user message, we escape it. If model, we assume it's already HTML (parsed markdown or loading state)
-            const content = isUser ? escapeHTML(htmlContent) : htmlContent;
+        function createAvatar(isUser) {
+            const avatar = document.createElement('div');
+            avatar.className = isUser
+                ? 'w-8 h-8 rounded-full bg-blue-600 flex items-center justify-center shrink-0 text-white shadow-sm'
+                : 'w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center shrink-0 border border-blue-200';
+            const icon = document.createElement('i');
+            icon.className = isUser
+                ? 'fa-solid fa-user text-xs'
+                : 'fa-solid fa-robot text-blue-600 text-sm';
+            avatar.appendChild(icon);
+            return avatar;
+        }
 
-            div.innerHTML = `
-                ${avatar}
-                <div class="${bubbleClasses}">${content}</div>
-            `;
-            
-            ui.chatContainer.appendChild(div);
+        function addUserChatMessage(text) {
+            const row = document.createElement('div');
+            row.className = 'flex items-end gap-3 flex-row-reverse';
+
+            const bubble = document.createElement('div');
+            bubble.className = 'bg-blue-600 text-white p-3 rounded-2xl rounded-tr-none shadow-sm text-sm max-w-[85%] whitespace-pre-wrap break-words';
+            bubble.textContent = text;
+
+            row.append(createAvatar(true), bubble);
+            ui.chatContainer.appendChild(row);
             scrollToBottom();
-            return div;
+            return bubble;
+        }
+
+        function addLoadingChatMessage() {
+            const row = document.createElement('div');
+            row.className = 'flex items-end gap-3';
+
+            const bubble = document.createElement('div');
+            bubble.className = 'bg-white border border-gray-200 p-3 rounded-2xl rounded-tl-none shadow-sm text-sm text-gray-700 max-w-[85%] min-w-0 prose prose-sm overflow-hidden';
+
+            const indicator = document.createElement('span');
+            indicator.className = 'typing-indicator font-medium text-gray-500';
+            indicator.textContent = 'Thinking';
+            bubble.appendChild(indicator);
+
+            row.append(createAvatar(false), bubble);
+            ui.chatContainer.appendChild(row);
+            scrollToBottom();
+            return bubble;
         }
 
         function scrollToBottom() {
             ui.chatContainer.scrollTop = ui.chatContainer.scrollHeight;
         }
 
-        // --- Gemini API Integration ---
-        async function fetchWithRetry(url, options, maxRetries = 5) {
-            const delays = [1000, 2000, 4000, 8000, 16000];
-            for (let i = 0; i < maxRetries; i++) {
-                try {
-                    const response = await fetch(url, options);
-                    if (!response.ok) {
-                        const errData = await response.json().catch(() => ({}));
-                        throw new Error(errData.error?.message || `HTTP ${response.status}`);
-                    }
-                    return await response.json();
-                } catch (error) {
-                    if (i === maxRetries - 1) throw error;
-                    await new Promise(res => setTimeout(res, delays[i]));
-                }
-            }
-        }
-
-        async function callGeminiAPI(userPrompt) {
-            if (!state.apiKey) throw new Error("API Key is missing.");
-
-            // Directly targeting the stable gemini-2.5-flash model
-            const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${state.apiKey}`;
-            
-            // Construct Context from Uploaded Documents
-            let documentContext = "No documents have been uploaded yet.";
-            if (state.documents.length > 0) {
-                documentContext = state.documents.map(d => 
-                    `--- Document Name: ${d.name} ---\n${d.textContent}\n--- End of ${d.name} ---\n`
-                ).join("\n");
-            }
-
-            const systemPrompt = `You are ParentLM, an AI-powered educational assistant explicitly designed to help parents track and understand their child's academic progress. 
-Tone: Empathetic, encouraging, clear, and professional. 
-Instructions: 
-1. Use the provided documents (report cards, exam schedules, syllabi) to answer the parent's questions. 
-2. If the answer is not in the documents, politely state that the information isn't available in the uploaded files. 
-3. Proactively point out areas of strength and areas needing improvement if asked about performance.
-4. Format your responses nicely using markdown (bullet points, bold text).
-
-Here are the uploaded documents for context:
-${documentContext}`;
+        // --- Backend Chat API Integration ---
+        async function callBackendChatAPI(message, historySnapshot) {
+            const controller = new AbortController();
+            state.activeAbortController = controller;
+            let timedOut = false;
+            const timeoutId = setTimeout(() => {
+                timedOut = true;
+                controller.abort();
+            }, LIMITS.REQUEST_TIMEOUT_MS);
 
             const payload = {
-                systemInstruction: {
-                    parts: [{ text: systemPrompt }]
-                },
-                contents: state.chatHistory // History already contains the current user prompt
+                message,
+                history: historySnapshot.map(turn => ({
+                    role: turn.role,
+                    text: turn.text
+                })),
+                documents: state.documents.map(doc => ({
+                    name: doc.name,
+                    content: doc.textContent,
+                    content_type: doc.type
+                }))
             };
 
-            const responseData = await fetchWithRetry(endpoint, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
-            });
+            try {
+                const response = await fetch(`${API_BASE_URL}/api/chat`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload),
+                    signal: controller.signal
+                });
 
-            const text = responseData.candidates?.[0]?.content?.parts?.[0]?.text;
-            if (!text) throw new Error("Invalid response format from Gemini API.");
-            
-            return text;
-        }
+                const data = await response.json().catch(() => ({}));
 
-        // --- Utilities ---
-        function escapeHTML(str) {
-            return str.replace(/[&<>'"]/g, 
-                tag => ({
-                    '&': '&amp;',
-                    '<': '&lt;',
-                    '>': '&gt;',
-                    "'": '&#39;',
-                    '"': '&quot;'
-                }[tag])
-            );
+                if (!response.ok) {
+                    const err = new Error(data.detail || `Server returned HTTP ${response.status}.`);
+                    err.status = response.status;
+                    err.code = data.code || 'http_error';
+                    err.retryable = Boolean(data.retryable);
+                    throw err;
+                }
+
+                if (typeof data.reply !== 'string' || !data.reply.trim()) {
+                    throw new Error('Received an invalid response from the backend.');
+                }
+
+                return data.reply;
+            } catch (error) {
+                if (timedOut) {
+                    const timeoutErr = new Error('Request timed out waiting for the AI response.');
+                    timeoutErr.retryable = true;
+                    throw timeoutErr;
+                }
+                if (error?.name === 'AbortError') {
+                    throw error;
+                }
+                if (error instanceof TypeError) {
+                    const netErr = new Error('Unable to reach the ParentLM backend. Please verify the server is running.');
+                    netErr.retryable = true;
+                    throw netErr;
+                }
+                throw error;
+            } finally {
+                clearTimeout(timeoutId);
+            }
         }
     </script>
 </body>
