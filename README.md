@@ -172,4 +172,19 @@ All tests mock Gemini API responses using `httpx.MockTransport`, so **no API key
 
 - **Document extraction** (`backend/app/services/pdf_extractor.py`): Page-aware extraction for PDF (`pypdf`), TXT, Markdown (preserving indentation, headings, and formulas), and CSV (column-mapped rows preserving row/column relationships). Handles UTF-8 / UTF-8 BOM, Unicode including Indian languages, empty-page detection, scanned/image-only PDF rejection, corrupted/encrypted PDF handling, and structured extraction status/metadata.
 - **Option A parent-child chunking** (`backend/app/services/chunking_service.py`): Page-scoped parent chunks (max `1000` tokens) and overlapping child chunks (target `400` tokens, overlap `80` tokens, strictly `<= 512` tokens including `[CLS]`/`[SEP]` special tokens) using the exact locally cached embedding model tokenizer (`BAAI/bge-small-en-v1.5`) with validation of sizes, offsets, page alignment, and parent-child references.
-- **Processing pipeline & SQLite integration** (`backend/app/services/document_processor.py`, `backend/app/db.py`): Processes securely stored files, fails cleanly if the configured local tokenizer is unavailable (no silent word/character approximation), and atomically commits or rolls back parent/child chunks together with document status and counts inside one SQLite transaction. Embeddings and ChromaDB indexing are deferred to Milestone 4.
+- **Processing pipeline & SQLite integration** (`backend/app/services/document_processor.py`, `backend/app/db.py`): Processes securely stored files, fails cleanly if the configured local tokenizer is unavailable (no silent word/character approximation), and atomically commits or rolls back parent/child chunks together with document status and counts inside one SQLite transaction.
+
+### Milestone 4 — Local Embeddings & Persistent ChromaDB Indexing
+
+- **Embedding service** (`backend/app/services/embedding_service.py`): Uses CPU-only `SentenceTransformer` with `local_files_only=True` and `normalize_embeddings=True` for `BAAI/bge-small-en-v1.5` (384-dim vectors, cached in-process and reused across documents). Rejects inputs exceeding `512` tokens instead of silently truncating, rejects missing local models with no fallback to random/approximate embeddings, and never sends document contents to external APIs.
+- **ChromaDB service** (`backend/app/services/chroma_service.py`): Manages a single persistent collection (`CHROMA_COLLECTION_NAME`, default `parentlm_chunks`) inside `DATA_DIR/chroma` using cosine distance (`hnsw:space: cosine`). Telemetry is disabled (`anonymized_telemetry=False`). Deterministic vector IDs prevent duplicate vectors on repeated upserts, and all metadata is validated to ChromaDB primitive types.
+- **Metadata stored per child vector**: `document_id`, `document_name`, `child_chunk_id`, `parent_chunk_id`, `page_number`, `child_index`, `owner_id`, `workspace_id`, `embedding_model`. Only child chunks are embedded; full parent context passages remain in SQLite.
+- **Indexing & recovery flow** (`backend/app/services/indexing_service.py`):
+  `SQLite document → load & validate parent/child chunks → resolve exact child text → batch embed children (EMBEDDING_BATCH_SIZE=32) → upsert to ChromaDB → remove stale vector IDs → verify vector count & metadata → mark SQLite ready/completed`.
+  Because SQLite and ChromaDB do not share a distributed transaction, failures during embedding, upsert, verification, or final SQLite update trigger compensating ChromaDB rollback and record `status="failed"` in SQLite. `recover_interrupted_indexing(...)` cleans partial vectors for interrupted documents before resetting SQLite state, and `check_index_consistency(...)` detects drift between SQLite and ChromaDB.
+- **Configuration**: `EMBEDDING_MODEL`, `EMBEDDING_BATCH_SIZE` (default `32`), `RAG_EMBEDDING_MAX_TOKENS` (`512`), `CHROMA_COLLECTION_NAME` (`parentlm_chunks`), `DATA_DIR` (`data`).
+- **Tests**: Run all unit and local cached-model/ChromaDB integration tests with:
+  ```powershell
+  .\.venv\Scripts\python.exe -m pytest -v backend/tests
+  ```
+  Semantic retrieval and RAG answer generation are deferred to Milestone 5.

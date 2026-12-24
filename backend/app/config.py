@@ -116,6 +116,7 @@ class Settings(BaseModel):
     max_upload_file_bytes: int = Field(default=20 * 1024 * 1024, ge=1024, le=100 * 1024 * 1024)
     max_pdf_pages: int = Field(default=300, ge=1, le=2_000)
     embedding_model: str = "BAAI/bge-small-en-v1.5"
+    embedding_batch_size: int = Field(default=32, ge=1, le=256)
     rag_embedding_max_tokens: int = Field(default=512, ge=64, le=8_192)
     rag_child_chunk_tokens: int = Field(default=400, ge=50, le=8_192)
     rag_child_chunk_overlap_tokens: int = Field(default=80, ge=0, le=4_096)
@@ -289,6 +290,7 @@ def load_settings_from_env(env_file: Optional[Path] = ENV_FILE) -> Settings:
         max_upload_file_bytes=_parse_int("MAX_UPLOAD_FILE_BYTES", 20 * 1024 * 1024),
         max_pdf_pages=_parse_int("MAX_PDF_PAGES", 300),
         embedding_model=os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"),
+        embedding_batch_size=_parse_int("EMBEDDING_BATCH_SIZE", 32),
         rag_embedding_max_tokens=_parse_int("RAG_EMBEDDING_MAX_TOKENS", 512),
         rag_child_chunk_tokens=_parse_int("CHUNK_SIZE_CHILD_TOKENS", 400),
         rag_child_chunk_overlap_tokens=_parse_int("CHUNK_OVERLAP_CHILD_TOKENS", 80),
