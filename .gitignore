@@ -28,6 +28,15 @@ build/
 *.log
 *.tmp
 
+# Local RAG runtime storage (never commit uploaded documents or DBs)
+data/
+chroma/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
 # OS and IDE files
 .DS_Store
 Thumbs.db
